@@ -382,3 +382,16 @@ fn mutating_command_fails_fast_while_store_lock_is_held() {
     drop(lock_file);
     env.run_ok(&["delete", "whatever"]);
 }
+
+#[test]
+fn sync_command_reports_up_to_date_without_mirrors() {
+    let env = TestEnv::new("sync");
+    // No repositories configured: the explicit sync command should still
+    // complete and report that nothing needed downloading.
+    fs::write(env.path("pacman.conf"), "[options]\nArchitecture = auto\n").unwrap();
+    let out = env.stdout(&["sync"]);
+    assert!(out.contains("metadata up to date"), "{}", out);
+    assert!(out.contains("nothing downloaded"), "{}", out);
+    let short = env.stdout(&["y"]);
+    assert!(short.contains("metadata up to date"), "{}", short);
+}

@@ -73,6 +73,9 @@ enum Cmd {
         #[arg(long, default_value_t = 25)]
         limit: usize,
     },
+    /// Refresh pacman repository metadata into ion's cache (conditional: no download if unchanged)
+    #[command(name = "sync", alias = "y")]
+    Sync,
     /// Install a package from pacman repositories into the ion store
     #[command(name = "install", alias = "i")]
     Install {
@@ -167,6 +170,7 @@ fn print_help() {
     println!("{}", ui::paint("Commands:", ui::C_ACCENT, true));
     let rows = [
         ("search", Some("s"), "Search pacman repositories and the local ion store"),
+        ("sync", Some("y"), "Refresh repository metadata now (conditional: unchanged repos download nothing)"),
         ("install", Some("i"), "Install a package from pacman repositories into the ion store"),
         ("update", Some("u"), "Update ion-managed app(s) to the newest repo versions (`ion u all` for every app)"),
         ("delete", Some("d"), "Delete ion-managed app(s) and their unused store packages"),
@@ -227,7 +231,8 @@ fn main() {
     // All commands that mutate state.json, the store, wrappers or pacman must
     // hold the store lock so two ion processes cannot race each other.
     let lock_res = match &cli.cmd {
-        Cmd::Install { .. }
+        Cmd::Sync
+        | Cmd::Install { .. }
         | Cmd::Update { .. }
         | Cmd::Delete { .. }
         | Cmd::Migrate { .. }
@@ -250,6 +255,7 @@ fn main() {
     };
     let res = match cli.cmd {
         Cmd::Search { query, limit } => cmd_search(&query, limit),
+        Cmd::Sync => cmd_sync(),
         Cmd::Install {
             packages,
             reinstall,
@@ -298,6 +304,49 @@ fn download_job_count() -> usize {
         .filter(|n| *n > 0)
         .unwrap_or(4)
         .clamp(1, 16)
+}
+
+fn cmd_sync() -> Result<()> {
+    paths::ensure_dirs()?;
+    title_cmd("sync", "", "repository metadata");
+    let summary = pacman::sync_now()?;
+    let bytes: u64 = summary.updated.iter().map(|(_, b)| *b).sum();
+    let mut parts: Vec<String> = Vec::new();
+    if summary.updated.is_empty() {
+        parts.push(format!(
+            "{} repo(s) checked, nothing downloaded",
+            summary.checked
+        ));
+    } else {
+        parts.push(format!("{} updated ({})", summary.updated.len(), describe_size(bytes)));
+        parts.push(format!("{} up to date", summary.unchanged));
+    }
+    if summary.adopted > 0 {
+        parts.push(format!("{} adopted from system", summary.adopted));
+    }
+    if summary.failed > 0 {
+        parts.push(format!("{} failed", summary.failed));
+    }
+    let (tag, color) = if summary.failed > 0 {
+        ("warn", ui::C_WARN)
+    } else {
+        ("ok", ui::C_OK)
+    };
+    let state = if summary.updated.is_empty() && summary.failed == 0 {
+        "metadata up to date"
+    } else {
+        "metadata synced"
+    };
+    println!(
+        "  {} {}  {}",
+        ui::tag(tag, color),
+        ui::bold(state),
+        ui::muted(parts.join(" · "))
+    );
+    if summary.failed > 0 {
+        bail!("{} repo(s) unreachable; cached metadata kept", summary.failed);
+    }
+    Ok(())
 }
 
 fn title_cmd(cmd: &str, args: &str, note: &str) {

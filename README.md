@@ -15,6 +15,7 @@ Every command has a full name and a single-character alias.
 
 ```sh
 ion search <query>     # (s) search pacman repositories + ion store
+ion sync               # (y) refresh repository metadata now (conditional; 304 = no download)
 ion install <pkg>...   # (i) install package + closure into ~/.local/share/ion/store
 ion update <pkg>...    # (u) update ion-managed app(s) to the newest repo version
 ion update all         # (u all) update every app installed in the ion store
@@ -40,9 +41,9 @@ ion apply caution      # or caution / toolchain / library / keep / all
 ion apply safe --no-remove  # copy without running pacman -Rns
 ```
 
-Alias map: `search`/`s`, `install`/`i`, `update`/`u`, `delete`/`d`,
-`list`/`l`, `check`/`c`, `repair`/`r`, `cache`/`k`, `migrate`/`m`,
-`doctor`/`h`, `apply`/`a`.
+Alias map: `search`/`s`, `sync`/`y`, `install`/`i`, `update`/`u`,
+`delete`/`d`, `list`/`l`, `check`/`c`, `repair`/`r`, `cache`/`k`,
+`migrate`/`m`, `doctor`/`h`, `apply`/`a`.
 
 `ion doctor pacman` and `ion doctor ion` are read-only health checks for the
 two halves of the system; `ion doctor` with no arguments (or with package
@@ -142,7 +143,7 @@ step matters. Prefer official upstream binaries/AppImages for fast-moving apps
 - `ION_CACHE` — default `~/.cache/ion`
 - `ION_BIN` — default `~/.local/bin`
 - `ION_APPS` — default `~/.local/share/applications`
-- `ION_SYNC_TTL` — sync metadata TTL in seconds (default `21600`, 6h; `0` = every run)
+- `ION_SYNC_TTL` — automatic sync metadata TTL in seconds (default `21600`, 6h; `0` = every run; `ion sync` ignores the TTL and checks immediately)
 - `ION_SYNC_RETRY` — retry backoff after a failed refresh in seconds (default `300`)
 - `ION_DOWNLOAD_JOBS` — parallel package download workers (default `4`, max `16`)
 - `ION_PACMAN_LOCAL` — default `/var/lib/pacman/local` (local package DB)

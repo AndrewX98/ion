@@ -236,11 +236,11 @@ fn set_mtime_from(path: &Path, meta: &std::fs::Metadata) {
 
 /// Reuse a newer sync database downloaded by pacman itself, so ion never
 /// re-downloads metadata that already exists locally.
-fn adopt_system_db(repo: &str, cache_dir: &Path) {
+fn adopt_system_db(repo: &str, cache_dir: &Path) -> bool {
     let sys = paths::pacman_sync_dir().join(format!("{repo}.db"));
     let dest = cache_dir.join(format!("{repo}.db"));
     let Ok(smeta) = std::fs::metadata(&sys) else {
-        return;
+        return false;
     };
     let newer = match std::fs::metadata(&dest) {
         Ok(dmeta) => match (smeta.modified(), dmeta.modified()) {
@@ -250,22 +250,24 @@ fn adopt_system_db(repo: &str, cache_dir: &Path) {
         Err(_) => true,
     };
     if !newer {
-        return;
+        return false;
     }
     if parse_sync_db(&sys, repo).is_err() {
-        return;
+        return false;
     }
     let part = cache_dir.join(format!("{repo}.db.adopt"));
     let _ = std::fs::remove_file(&part);
     if std::fs::copy(&sys, &part).is_err() {
         let _ = std::fs::remove_file(&part);
-        return;
+        return false;
     }
     set_mtime_from(&part, &smeta);
     if std::fs::rename(&part, &dest).is_ok() {
         let _ = std::fs::remove_file(cache_dir.join(format!("{repo}.etag")));
+        true
     } else {
         let _ = std::fs::remove_file(&part);
+        false
     }
 }
 
@@ -343,12 +345,13 @@ fn fetch_db(
 ) -> Result<FetchOutcome> {
     let _ = std::fs::remove_file(part);
     let _ = std::fs::remove_file(etag_tmp);
+    let stored_etag = std::fs::read_to_string(etag)
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
     let mut req = agent.get(url);
-    if let Ok(txt) = std::fs::read_to_string(etag) {
-        let txt = txt.trim();
-        if !txt.is_empty() {
-            req = req.header("If-None-Match", txt);
-        }
+    if let Some(txt) = &stored_etag {
+        req = req.header("If-None-Match", txt);
     }
     if let Ok(md) = std::fs::metadata(dest)
         && let Ok(mtime) = md.modified()
@@ -369,7 +372,22 @@ fn fetch_db(
     if status != 200 {
         return Err(anyhow!("sync download failed for {} (http {})", url, status));
     }
-    if let Some(etag_val) = resp.headers().get("etag").and_then(|v| v.to_str().ok()) {
+    let remote_etag = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    // Some mirrors (e.g. CachyOS CDN) ignore If-None-Match and answer 200
+    // even for an unchanged database. Their ETag is still in the response
+    // headers, so compare it before reading the body and skip the download.
+    if let (Some(stored), Some(remote)) = (&stored_etag, &remote_etag)
+        && stored == remote
+    {
+        let _ = std::fs::remove_file(etag_tmp);
+        return Ok(FetchOutcome::NotModified);
+    }
+    if let Some(etag_val) = &remote_etag {
         let _ = std::fs::write(etag_tmp, etag_val);
     }
     let len = resp
@@ -466,51 +484,76 @@ fn refresh_repo(
     Err(last_err.unwrap_or_else(|| anyhow!("no mirrors configured for {}", repo)))
 }
 
-/// Refresh sync databases into ion's cache at most once per TTL. Mirrors are
-/// queried conditionally (ETag / Last-Modified), so unchanged repos cost a
-/// couple of header bytes; only databases that actually changed are downloaded.
-pub fn ensure_sync(cfg: &PacmanConfig) -> Result<()> {
+/// Summary of one metadata sync pass.
+#[derive(Default, Debug)]
+pub struct SyncSummary {
+    /// Repos actually queried (had at least one mirror configured).
+    pub checked: usize,
+    /// `(repo, bytes)` for repos whose database was downloaded.
+    pub updated: Vec<(String, u64)>,
+    /// Repos that answered 304 Not Modified.
+    pub unchanged: usize,
+    /// Repos whose refresh failed.
+    pub failed: usize,
+    /// Newer system databases copied locally from /var/lib/pacman/sync.
+    pub adopted: usize,
+    /// True when the TTL/retry window skipped querying mirrors.
+    pub skipped: bool,
+}
+
+fn sync_databases(cfg: &PacmanConfig, force: bool) -> Result<SyncSummary> {
     let dir = paths::sync_cache_dir();
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let ttl = env_u64("ION_SYNC_TTL", 6 * 3600);
     let retry = env_u64("ION_SYNC_RETRY", 300);
     let now = now_secs();
+    let mut summary = SyncSummary::default();
     for repo in &cfg.repo_order {
-        adopt_system_db(repo, &dir);
+        if adopt_system_db(repo, &dir) {
+            summary.adopted += 1;
+        }
     }
-    if let Some(last) = read_secs(&dir.join(".last-check"))
-        && now.saturating_sub(last) < ttl {
-            return Ok(());
+    if !force {
+        if let Some(last) = read_secs(&dir.join(".last-check"))
+            && now.saturating_sub(last) < ttl
+        {
+            summary.skipped = true;
+            return Ok(summary);
         }
-    if let Some(fail) = read_secs(&dir.join(".last-fail"))
-        && now.saturating_sub(fail) < retry {
-            return Ok(());
+        if let Some(fail) = read_secs(&dir.join(".last-fail"))
+            && now.saturating_sub(fail) < retry
+        {
+            summary.skipped = true;
+            return Ok(summary);
         }
+    }
     let mut ok = false;
-    let mut failed = 0usize;
     let mut updates: Vec<(String, u64, bool)> = Vec::new();
     let agent = new_http_agent();
     for repo in &cfg.repo_order {
         if cfg.urls_for(repo, &format!("{repo}.db")).is_empty() {
             continue;
         }
+        summary.checked += 1;
         match refresh_repo(&agent, repo, cfg, &dir) {
             Ok(Some((bytes, showed))) => {
                 ok = true;
                 updates.push((repo.clone(), bytes, showed));
+                summary.updated.push((repo.clone(), bytes));
             }
             Ok(None) => {
                 ok = true;
+                summary.unchanged += 1;
             }
             Err(_) => {
-                failed += 1;
+                summary.failed += 1;
             }
         }
     }
     if ok {
         write_secs(&dir.join(".last-check"), now);
         let _ = std::fs::remove_file(dir.join(".last-fail"));
-    } else if failed > 0 {
+    } else if summary.failed > 0 {
         write_secs(&dir.join(".last-fail"), now);
     }
     for (repo, bytes, showed) in updates {
@@ -523,21 +566,36 @@ pub fn ensure_sync(cfg: &PacmanConfig) -> Result<()> {
             );
         }
     }
-    if failed > 0 {
+    if summary.failed > 0 {
         println!(
             "  {} {}",
             ui::tag("warn", ui::C_WARN),
             ui::muted(format!(
                 "{} repo{} unreachable · using cached metadata",
-                failed,
-                if failed == 1 { "" } else { "s" }
+                summary.failed,
+                if summary.failed == 1 { "" } else { "s" }
             ))
         );
         if !has_databases(&dir) && !has_databases(&paths::pacman_sync_dir()) {
             bail!("could not refresh sync databases and no cached copy exists");
         }
     }
+    Ok(summary)
+}
+
+/// Refresh sync databases into ion's cache at most once per TTL. Mirrors are
+/// queried conditionally (ETag / Last-Modified), so unchanged repos cost a
+/// couple of header bytes; only databases that actually changed are downloaded.
+pub fn ensure_sync(cfg: &PacmanConfig) -> Result<()> {
+    sync_databases(cfg, false)?;
     Ok(())
+}
+
+/// Explicit `ion sync`: ignore the TTL and conditionally query every repo now.
+/// Unchanged repos answer 304 and download nothing.
+pub fn sync_now() -> Result<SyncSummary> {
+    let cfg = PacmanConfig::load()?;
+    sync_databases(&cfg, true)
 }
 
 pub struct SyncDb {
