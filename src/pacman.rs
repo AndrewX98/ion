@@ -87,6 +87,8 @@ pub struct LocalPkg {
     pub name: String,
     pub version: String,
     pub size: u64,
+    /// 0 = explicitly installed, 1 = installed as a dependency.
+    pub reason: u32,
     pub depends: Vec<String>,
     pub provides: Vec<String>,
     pub files: Vec<String>,
@@ -107,11 +109,10 @@ pub fn parse_desc_fields(text: &str) -> HashMap<String, Vec<String>> {
             let key = trimmed[1..trimmed.len() - 1].to_string();
             out.entry(key.clone()).or_default();
             cur = Some(key);
-        } else if let Some(k) = &cur {
-            if !trimmed.is_empty() {
+        } else if let Some(k) = &cur
+            && !trimmed.is_empty() {
                 out.get_mut(k).unwrap().push(trimmed.to_string());
             }
-        }
     }
     out
 }
@@ -125,7 +126,7 @@ fn field1(fields: &HashMap<String, Vec<String>>, key: &str) -> String {
 }
 
 pub fn dep_name(spec: &str) -> &str {
-    let idx = spec.find(|c| c == '<' || c == '>' || c == '=');
+    let idx = spec.find(['<', '>', '=']);
     match idx {
         Some(i) => &spec[..i],
         None => spec,
@@ -349,16 +350,14 @@ fn fetch_db(
             req = req.header("If-None-Match", txt);
         }
     }
-    if let Ok(md) = std::fs::metadata(dest) {
-        if let Ok(mtime) = md.modified() {
-            if let Ok(d) = mtime.duration_since(UNIX_EPOCH) {
+    if let Ok(md) = std::fs::metadata(dest)
+        && let Ok(mtime) = md.modified()
+            && let Ok(d) = mtime.duration_since(UNIX_EPOCH) {
                 let date = http_date(d.as_secs());
                 if !date.is_empty() {
                     req = req.header("If-Modified-Since", &date);
                 }
             }
-        }
-    }
     let mut resp = req
         .call()
         .map_err(|e| anyhow!("sync download failed for {}: {}", url, e))?;
@@ -379,15 +378,14 @@ fn fetch_db(
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok());
     let mut prog = None;
-    if let Some(l) = len {
-        if l > 0 {
+    if let Some(l) = len
+        && l > 0 {
             let mut p = ui::Progress::new(&format!("sync {}", repo), l);
             if p.is_enabled() {
                 p.set(0);
                 prog = Some(p);
             }
         }
-    }
     let mut file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
     let mut done = 0u64;
     let stream_res = {
@@ -480,16 +478,14 @@ pub fn ensure_sync(cfg: &PacmanConfig) -> Result<()> {
     for repo in &cfg.repo_order {
         adopt_system_db(repo, &dir);
     }
-    if let Some(last) = read_secs(&dir.join(".last-check")) {
-        if now.saturating_sub(last) < ttl {
+    if let Some(last) = read_secs(&dir.join(".last-check"))
+        && now.saturating_sub(last) < ttl {
             return Ok(());
         }
-    }
-    if let Some(fail) = read_secs(&dir.join(".last-fail")) {
-        if now.saturating_sub(fail) < retry {
+    if let Some(fail) = read_secs(&dir.join(".last-fail"))
+        && now.saturating_sub(fail) < retry {
             return Ok(());
         }
-    }
     let mut ok = false;
     let mut failed = 0usize;
     let mut updates: Vec<(String, u64, bool)> = Vec::new();
@@ -671,7 +667,7 @@ impl SyncDb {
         while let Some(pkg) = queue.pop_front() {
             for dep in &pkg.depends {
                 let dn = dep_name(dep);
-                if is_host_pkg(dn) || seen.contains(&dn.to_string()) {
+                if is_host_pkg(dn) || seen.contains(dn) {
                     continue;
                 }
                 let Some(prov) = self.find_provider(dn) else {
@@ -740,6 +736,7 @@ pub fn load_local_db() -> Result<HashMap<String, LocalPkg>> {
                 name,
                 version: field1(&f, "VERSION"),
                 size: field1(&f, "SIZE").parse().unwrap_or(0),
+                reason: field1(&f, "REASON").parse().unwrap_or(0),
                 depends: f.get("DEPENDS").cloned().unwrap_or_default(),
                 provides: f.get("PROVIDES").cloned().unwrap_or_default(),
                 files,
@@ -844,7 +841,7 @@ pub struct PacmanConfig {
 
 impl PacmanConfig {
     pub fn load() -> Result<Self> {
-        let conf = std::fs::read_to_string("/etc/pacman.conf").unwrap_or_default();
+        let conf = std::fs::read_to_string(paths::pacman_conf()).unwrap_or_default();
         let mut cfg = PacmanConfig::default();
         let mut cur_repo: Option<String> = None;
         for raw in conf.lines() {
@@ -873,22 +870,20 @@ impl PacmanConfig {
                                 if l.starts_with('#') || l.is_empty() {
                                     continue;
                                 }
-                                if let Some(s) = l.strip_prefix("Server") {
-                                    if let Some(v) = s.trim_start().strip_prefix('=') {
+                                if let Some(s) = l.strip_prefix("Server")
+                                    && let Some(v) = s.trim_start().strip_prefix('=') {
                                         entry.push(v.trim().to_string());
                                     }
-                                }
                             }
                         }
                     }
-                } else if let Some(rest) = line.strip_prefix("Server") {
-                    if let Some(v) = rest.trim_start().strip_prefix('=') {
+                } else if let Some(rest) = line.strip_prefix("Server")
+                    && let Some(v) = rest.trim_start().strip_prefix('=') {
                         cfg.mirrors
                             .entry(repo.clone())
                             .or_default()
                             .push(v.trim().to_string());
                     }
-                }
             }
         }
         Ok(cfg)
@@ -942,8 +937,8 @@ pub fn obtain_archive(
     on_bytes: &mut dyn FnMut(u64),
 ) -> Result<ArchiveOutcome> {
     let cache_file = cache_dir.join(&meta.filename);
-    if cache_file.exists() {
-        if meta.sha256.is_empty() || sha256_file(&cache_file)? == meta.sha256 {
+    if cache_file.exists()
+        && (meta.sha256.is_empty() || sha256_file(&cache_file)? == meta.sha256) {
             on_bytes(meta.csize);
             return Ok(ArchiveOutcome {
                 path: cache_file,
@@ -952,7 +947,6 @@ pub fn obtain_archive(
                 resumed_bytes: 0,
             });
         }
-    }
     let pac_cache = paths::pacman_cache_dir().join(&meta.filename);
     if pac_cache.exists() && (meta.sha256.is_empty() || sha256_file(&pac_cache)? == meta.sha256) {
         on_bytes(meta.csize);
@@ -964,11 +958,10 @@ pub fn obtain_archive(
         });
     }
     let part = cache_dir.join(format!("{}.part", meta.filename));
-    if let Ok(md) = std::fs::metadata(&part) {
-        if meta.csize > 0 && md.len() > meta.csize {
+    if let Ok(md) = std::fs::metadata(&part)
+        && meta.csize > 0 && md.len() > meta.csize {
             let _ = std::fs::remove_file(&part);
         }
-    }
     // A previously completed part file (interrupted before rename) can be adopted.
     if let Ok(md) = std::fs::metadata(&part) {
         let plen = md.len();
@@ -1085,11 +1078,10 @@ pub fn vercmp(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
 
     fn split_epoch(v: &str) -> (u64, &str) {
-        if let Some((epoch, rest)) = v.split_once(':') {
-            if let Ok(n) = epoch.parse::<u64>() {
+        if let Some((epoch, rest)) = v.split_once(':')
+            && let Ok(n) = epoch.parse::<u64>() {
                 return (n, rest);
             }
-        }
         (0, v)
     }
 
@@ -1198,6 +1190,21 @@ pub fn find_stored_package(name: &str, wanted_version: &str) -> Option<(String, 
     candidates.pop()
 }
 
+pub fn describe_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut v = bytes as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{} {}", bytes, UNITS[i])
+    } else {
+        format!("{:.1} {}", v, UNITS[i])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::vercmp;
@@ -1215,20 +1222,5 @@ mod tests {
         assert_eq!(vercmp("26.2.3-3.1", "26.2.3-3"), Greater);
         assert_eq!(vercmp("2.6.4-1.1", "2.6.7-1.1"), Less);
         assert_eq!(vercmp("1.3.14-1", "1.3.14-1"), Equal);
-    }
-}
-
-pub fn describe_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut v = bytes as f64;
-    let mut i = 0;
-    while v >= 1024.0 && i < UNITS.len() - 1 {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 {
-        format!("{} {}", bytes, UNITS[i])
-    } else {
-        format!("{:.1} {}", v, UNITS[i])
     }
 }

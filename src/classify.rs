@@ -9,7 +9,6 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 use std::process::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,14 +184,13 @@ fn scan_files(files: &[String], caps: &HashSet<String>) -> Scan {
             || f.starts_with("opt/")
             || f.starts_with("usr/lib/")
         {
-            let p = Path::new("/").join(f);
+            let p = crate::paths::root_dir().join(f);
             if let Ok(md) = fs::symlink_metadata(&p) {
                 if md.file_type().is_symlink() {
-                    if let Ok(t) = fs::read_link(&p) {
-                        if t.is_absolute() && !t.exists() {
+                    if let Ok(t) = fs::read_link(&p)
+                        && t.is_absolute() && !crate::paths::root_dir().join(t.to_string_lossy().trim_start_matches('/')).exists() {
                             s.abs_symlink = true;
                         }
-                    }
                 } else if md.is_file() {
                     let mode = md.permissions().mode();
                     if mode & 0o6000 != 0 {
@@ -217,7 +215,7 @@ fn units_wireable(files: &[String]) -> bool {
         if !is_unit || f.ends_with('/') {
             continue;
         }
-        let Ok(content) = fs::read_to_string(Path::new("/").join(f)) else {
+        let Ok(content) = fs::read_to_string(crate::paths::root_dir().join(f)) else {
             continue;
         };
         for line in content.lines() {
@@ -237,7 +235,7 @@ fn units_wireable(files: &[String]) -> bool {
             };
             let mut rest = val.trim_start();
             // systemd allows prefix characters like - @ + ! :
-            rest = rest.trim_start_matches(|c: char| matches!(c, '-' | '@' | '+' | '!' | ':'));
+            rest = rest.trim_start_matches(['-', '@', '+', '!', ':']);
             let token = if let Some(after) = rest.strip_prefix('"') {
                 after.split('"').next().unwrap_or("")
             } else {
@@ -322,10 +320,16 @@ fn is_system_tool(name: &str) -> bool {
     )
 }
 
+fn is_jdk(name: &str) -> bool {
+    name.starts_with("jdk") || name.ends_with("-openjdk")
+}
+
+fn is_texlive(name: &str) -> bool {
+    name.starts_with("texlive-")
+}
+
 fn is_toolchain(name: &str) -> bool {
-    name.starts_with("jdk")
-        || name.starts_with("android-")
-        || name.starts_with("texlive-")
+    name.starts_with("android-")
         || matches!(
             name,
             "mono"
@@ -345,22 +349,27 @@ fn is_dev_lib(name: &str) -> bool {
 }
 
 fn explicit_packages() -> Vec<String> {
-    if let Ok(out) = Command::new("pacman").arg("-Qqe").output() {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout);
-            let mut v: Vec<String> = s
-                .lines()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect();
-            if !v.is_empty() {
-                v.sort();
-                return v;
+    if std::env::var_os("ION_PACMAN_LOCAL").is_none()
+        && let Ok(out) = Command::new("pacman").arg("-Qqe").output()
+            && out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout);
+                let mut v: Vec<String> = s
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                if !v.is_empty() {
+                    v.sort();
+                    return v;
+                }
             }
-        }
-    }
     let mut v: Vec<String> = load_local_db()
-        .map(|m| m.into_keys().collect())
+        .map(|m| {
+            m.into_iter()
+                .filter(|(_, p)| p.reason == 0)
+                .map(|(k, _)| k)
+                .collect()
+        })
         .unwrap_or_default();
     v.sort();
     v
@@ -472,13 +481,29 @@ fn analyze(
             if name == "dotnet-sdk" {
                 notes.push("standalone apps need DOTNET_ROOT".to_string());
             }
-            if is_toolchain(name) {
+            let has_jvm_bin = lp
+                .files
+                .iter()
+                .any(|f| f.starts_with("usr/lib/jvm/") && f.ends_with("/bin/java"));
+            if is_jdk(name)
+                && has_jvm_bin {
+                    notes.retain(|n| n != "dangling absolute symlink(s)");
+                }
+            if is_texlive(name) {
+                let mut r = vec![
+                    "toolchain · TeX Live layout supported (merge packages into one app with migrate --into)"
+                        .to_string(),
+                ];
+                r.extend(notes);
+                reasons = r;
+                verdict = Verdict::Toolchain;
+            } else if is_toolchain(name) {
                 let mut r = vec!["toolchain · needs env/paths".to_string()];
                 r.extend(notes);
                 reasons = r;
                 verdict = Verdict::Toolchain;
             } else if is_dev_lib(name)
-                || (!scan.has_bin && !scan.has_desktop && name != "dotnet-sdk")
+                || (!scan.has_bin && !scan.has_desktop && !has_jvm_bin && name != "dotnet-sdk")
             {
                 reasons.push("library/data".to_string());
                 verdict = Verdict::Library;
@@ -496,14 +521,13 @@ fn analyze(
         match store::audit_installed(name, local, audit_cache) {
             Ok(report) => {
                 let mut issues: Vec<String> = Vec::new();
-                if let Some(req) = &report.max_glibc {
-                    if elf::version_gt(req, &report.host_glibc) {
+                if let Some(req) = &report.max_glibc
+                    && elf::version_gt(req, &report.host_glibc) {
                         issues.push(format!(
                             "needs GLIBC_{} but host is {}",
                             req, report.host_glibc
                         ));
                     }
-                }
                 if !report.missing_needed.is_empty() {
                     let mut missing: Vec<&str> = Vec::new();
                     for (_, soname) in &report.missing_needed {
@@ -557,7 +581,7 @@ fn analyze(
     })
 }
 
-const REPORT_CACHE_VERSION: u32 = 6;
+const REPORT_CACHE_VERSION: u32 = 7;
 
 #[derive(Serialize, Deserialize, Default)]
 struct ReportDisk {
@@ -586,16 +610,14 @@ struct ReportCache {
 impl ReportCache {
     fn load(host_fp: &str) -> Self {
         let path = paths::cache_dir().join("doctor-cache.json");
-        if let Ok(txt) = fs::read_to_string(&path) {
-            if let Ok(d) = serde_json::from_str::<ReportDisk>(&txt) {
-                if d.version == REPORT_CACHE_VERSION && d.host_fp == host_fp {
+        if let Ok(txt) = fs::read_to_string(&path)
+            && let Ok(d) = serde_json::from_str::<ReportDisk>(&txt)
+                && d.version == REPORT_CACHE_VERSION && d.host_fp == host_fp {
                     return Self {
                         disk: d,
                         dirty: false,
                     };
                 }
-            }
-        }
         Self {
             disk: ReportDisk {
                 version: REPORT_CACHE_VERSION,
@@ -815,6 +837,7 @@ mod tests {
             name: name.to_string(),
             version: version.to_string(),
             size: 0,
+            reason: 0,
             depends: depends.iter().map(|s| s.to_string()).collect(),
             provides: Vec::new(),
             files: files.iter().map(|s| s.to_string()).collect(),

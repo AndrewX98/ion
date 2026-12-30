@@ -127,11 +127,10 @@ fn du_kb(paths: &[PathBuf]) -> u64 {
     };
     let mut total = 0u64;
     for line in String::from_utf8_lossy(&out.stdout).lines() {
-        if let Some(first) = line.split_whitespace().next() {
-            if let Ok(v) = first.parse::<u64>() {
+        if let Some(first) = line.split_whitespace().next()
+            && let Ok(v) = first.parse::<u64>() {
                 total += v;
             }
-        }
     }
     total
 }
@@ -146,11 +145,8 @@ fn free_bytes(path: &Path) -> Option<(u64, u64)> {
         let block = s.f_frsize as u64;
         let free = s.f_bavail as u64 * block;
         let blocks = s.f_blocks as u64;
-        let used_pct = if blocks > 0 {
-            (blocks.saturating_sub(s.f_bfree as u64)) * 100 / blocks
-        } else {
-            0
-        };
+        let used = blocks.saturating_sub(s.f_bfree as u64);
+        let used_pct = used.saturating_mul(100).checked_div(blocks).unwrap_or(0);
         Some((free, used_pct))
     }
 }
@@ -183,7 +179,7 @@ fn epoch_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn head_sample<'a>(items: &'a [String], n: usize) -> Vec<&'a str> {
+fn head_sample(items: &[String], n: usize) -> Vec<&str> {
     items.iter().take(n).map(|s| s.as_str()).collect()
 }
 
@@ -503,7 +499,7 @@ pub fn pacman_doctor() -> Result<()> {
     // package cache
     let cache = paths::pacman_cache_dir();
     if cache.is_dir() {
-        let kb = du_kb(&[cache.clone()]);
+        let kb = du_kb(std::slice::from_ref(&cache));
         let archives = fs::read_dir(&cache)
             .ok()
             .map(|rd| {
@@ -599,7 +595,7 @@ fn exec_target_from_wrapper(txt: &str) -> Option<&str> {
     txt.lines()
         .filter_map(|l| l.strip_prefix("exec '"))
         .filter_map(|r| r.split('\'').next())
-        .last()
+        .next_back()
 }
 
 pub fn ion_doctor() -> Result<()> {
@@ -843,8 +839,8 @@ pub fn ion_doctor() -> Result<()> {
 
     // stray ion-managed wrappers on disk
     let mut disk_managed: HashSet<String> = HashSet::new();
-    if bin_dir.is_dir() {
-        if let Ok(rd) = fs::read_dir(&bin_dir) {
+    if bin_dir.is_dir()
+        && let Ok(rd) = fs::read_dir(&bin_dir) {
             for ent in rd.flatten() {
                 let p = ent.path();
                 if is_managed_wrapper(&p) {
@@ -852,7 +848,6 @@ pub fn ion_doctor() -> Result<()> {
                 }
             }
         }
-    }
     let mut stray: Vec<String> = disk_managed.difference(&wrappers).cloned().collect();
     stray.sort();
     if !stray.is_empty() {
@@ -949,8 +944,8 @@ pub fn ion_doctor() -> Result<()> {
     }
     let apps_dir = paths::apps_dir();
     let mut stray_d: Vec<String> = Vec::new();
-    if apps_dir.is_dir() {
-        if let Ok(rd) = fs::read_dir(&apps_dir) {
+    if apps_dir.is_dir()
+        && let Ok(rd) = fs::read_dir(&apps_dir) {
             for ent in rd.flatten() {
                 let p = ent.path();
                 let s = p.to_string_lossy().into_owned();
@@ -962,7 +957,6 @@ pub fn ion_doctor() -> Result<()> {
                 }
             }
         }
-    }
     stray_d.sort();
     if !stray_d.is_empty() {
         let names: Vec<String> = stray_d
@@ -1005,15 +999,14 @@ pub fn ion_doctor() -> Result<()> {
             loose += 1;
         }
     }
-    if store_root.is_dir() {
-        if let Ok(rd) = fs::read_dir(&store_root) {
+    if store_root.is_dir()
+        && let Ok(rd) = fs::read_dir(&store_root) {
             for ent in rd.flatten() {
                 if ent.file_name().to_string_lossy().starts_with(".tmp-") {
                     tmp_entries.insert(ent.file_name().to_string_lossy().into_owned());
                 }
             }
         }
-    }
     dangling.sort();
     if !dangling.is_empty() {
         c.warn(format!(

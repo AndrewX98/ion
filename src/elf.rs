@@ -66,18 +66,16 @@ pub fn parse_elf(path: &Path) -> Option<ElfInfo> {
         let phoff = u64le(&hdr, 0x20)?;
         let phentsize = u16le(&hdr, 0x36)? as usize;
         let phnum = u16le(&hdr, 0x38)? as usize;
-        if phoff != 0 && phentsize >= 4 && phnum > 0 && phnum < 4096 {
-            if let Ok(ph) = read_at(&file, phoff, phnum.saturating_mul(phentsize)) {
+        if phoff != 0 && phentsize >= 4 && phnum > 0 && phnum < 4096
+            && let Ok(ph) = read_at(&file, phoff, phnum.saturating_mul(phentsize)) {
                 for i in 0..phnum {
-                    if let Some(b) = ph.get(i * phentsize..) {
-                        if u32le(b, 0) == Some(3) {
+                    if let Some(b) = ph.get(i * phentsize..)
+                        && u32le(b, 0) == Some(3) {
                             is_exec = true;
                             break;
                         }
-                    }
                 }
             }
-        }
     }
     let mut info = ElfInfo {
         is_exec,
@@ -110,8 +108,7 @@ pub fn parse_elf(path: &Path) -> Option<ElfInfo> {
         read_at(file, off, size as usize).ok()
     };
     // DT_NEEDED from SHT_DYNAMIC (6)
-    for idx in 0..sections.len() {
-        let (ty, _, _, link) = sections[idx];
+    for (idx, &(ty, _, _, link)) in sections.iter().enumerate() {
         if ty == 6 {
             let dyn_data = match section_data(idx, &file) {
                 Some(d) => d,
@@ -125,19 +122,17 @@ pub fn parse_elf(path: &Path) -> Option<ElfInfo> {
                 if tag == 0 {
                     break;
                 }
-                if tag == 1 {
-                    if let Some(name) = cstr(&strtab, val as usize) {
+                if tag == 1
+                    && let Some(name) = cstr(&strtab, val as usize) {
                         info.needed.push(name);
                     }
-                }
                 off += 16;
             }
         }
     }
 
     // SHT_GNU_verneed = 0x6ffffffe
-    for idx in 0..sections.len() {
-        let (ty, _, _, link) = sections[idx];
+    for (idx, &(ty, _, _, link)) in sections.iter().enumerate() {
         if ty != 0x6ffffffe {
             continue;
         }
@@ -158,9 +153,9 @@ pub fn parse_elf(path: &Path) -> Option<ElfInfo> {
                 }
                 let vna_name = u32le(&data, aux + 8)? as usize;
                 let vna_next = u32le(&data, aux + 12)? as usize;
-                if let Some(name) = cstr(&strtab, vna_name) {
-                    if let Some(ver) = name.strip_prefix("GLIBC_") {
-                        if ver
+                if let Some(name) = cstr(&strtab, vna_name)
+                    && let Some(ver) = name.strip_prefix("GLIBC_")
+                        && ver
                             .chars()
                             .next()
                             .map(|c| c.is_ascii_digit())
@@ -168,8 +163,6 @@ pub fn parse_elf(path: &Path) -> Option<ElfInfo> {
                         {
                             info.glibc_versions.push(ver.to_string());
                         }
-                    }
-                }
                 if vna_next == 0 {
                     break;
                 }
@@ -275,8 +268,8 @@ pub fn rewrite_absolute_needed(data: &mut [u8], available: &HashSet<String>) -> 
                         .map(|p| name_off + p)
                         .unwrap_or(data.len());
                     let name = String::from_utf8_lossy(&data[name_off..end]).into_owned();
-                    if name.starts_with('/') {
-                        if let Some(base) = Path::new(&name)
+                    if name.starts_with('/')
+                        && let Some(base) = Path::new(&name)
                             .file_name()
                             .and_then(|s| s.to_str())
                         {
@@ -290,7 +283,6 @@ pub fn rewrite_absolute_needed(data: &mut [u8], available: &HashSet<String>) -> 
                                 changed.push(name);
                             }
                         }
-                    }
                 }
             }
             pos += 16;

@@ -103,12 +103,26 @@ enum Cmd {
     /// Check for pacman packages that still overlap ion-managed apps
     #[command(name = "check", alias = "c")]
     Check,
+    /// Repair the ion store: clean temp/orphan entries, relink loose files, re-wire apps
+    #[command(name = "repair", alias = "r")]
+    Repair,
+    /// Maintain the ion download cache: `ion cache prune` removes archives and partial downloads
+    #[command(name = "cache", alias = "k")]
+    Cache {
+        /// Cache action (default and only supported: prune)
+        #[arg(default_value = "prune")]
+        action: String,
+    },
     /// Migrate an installed pacman package into the ion store, then remove it from pacman
     #[command(name = "migrate", alias = "m")]
     Migrate {
         /// Installed pacman package name(s)
         #[arg(required = true)]
         packages: Vec<String>,
+        /// Extend an existing ion app's closure with the package(s) instead of
+        /// creating new apps (e.g. optional plugins for an already-migrated app)
+        #[arg(long, value_name = "APP")]
+        into: Option<String>,
         /// Copy only; do not run pacman -Rns
         #[arg(long)]
         no_remove: bool,
@@ -158,6 +172,8 @@ fn print_help() {
         ("delete", Some("d"), "Delete ion-managed app(s) and their unused store packages"),
         ("list", Some("l"), "List apps installed in the ion store"),
         ("check", Some("c"), "Check for pacman packages that still overlap ion-managed apps"),
+        ("repair", Some("r"), "Repair the ion store: clean temp/orphan entries, relink loose files, re-wire apps"),
+        ("cache", Some("k"), "Maintain the download cache: `ion cache prune` removes archives and partial downloads"),
         ("migrate", Some("m"), "Migrate an installed pacman package into the ion store, then remove it from pacman"),
         ("doctor", Some("h"), "Audit installed packages, or check health: `ion doctor pacman` / `ion doctor ion`"),
         ("apply", Some("a"), "Migrate all installed packages matching a doctor verdict class"),
@@ -215,7 +231,9 @@ fn main() {
         | Cmd::Update { .. }
         | Cmd::Delete { .. }
         | Cmd::Migrate { .. }
-        | Cmd::Apply { .. } => Some(paths::acquire_lock()),
+        | Cmd::Apply { .. }
+        | Cmd::Repair
+        | Cmd::Cache { .. } => Some(paths::acquire_lock()),
         _ => None,
     };
     let _lock = match lock_res {
@@ -240,11 +258,14 @@ fn main() {
         Cmd::Delete { packages } => cmd_delete(&packages),
         Cmd::List => cmd_list(),
         Cmd::Check => cmd_check(),
+        Cmd::Repair => cmd_repair(),
+        Cmd::Cache { action } => cmd_cache(&action),
         Cmd::Migrate {
             packages,
+            into,
             no_remove,
             force,
-        } => cmd_copy(&packages, no_remove, force),
+        } => cmd_copy(&packages, into.as_deref(), no_remove, force),
         Cmd::Doctor { packages } => cmd_doctor(&packages),
         Cmd::Apply {
             classes,
@@ -537,8 +558,8 @@ fn cmd_install(targets: &[String], reinstall: bool) -> Result<()> {
 
 fn install_one(env: &mut InstallEnv, name: &str, reinstall: bool) -> Result<()> {
     let store_dir = paths::store_dir();
-    if let Some(existing) = env.state.installed.get(name) {
-        if !reinstall {
+    if let Some(existing) = env.state.installed.get(name)
+        && !reinstall {
             println!(
                 "  {} {} {}  {}",
                 ui::tag("ok", ui::C_OK),
@@ -548,7 +569,6 @@ fn install_one(env: &mut InstallEnv, name: &str, reinstall: bool) -> Result<()> 
             );
             return Ok(());
         }
-    }
     let closure = env.db.resolve_closure(name)?;
     title_cmd(name, "", &plural(closure.len(), "package"));
 
@@ -993,6 +1013,48 @@ fn cmd_check() -> Result<()> {
         }
         duplicates.sort();
         related.sort();
+        let mut removal: Vec<String> = Vec::new();
+        if duplicates
+            .iter()
+            .any(|n| *n == app_name.as_str() && local[*n].reason == 0)
+        {
+            removal.push(app_name.clone());
+        }
+        for n in &related {
+            if local[*n].reason == 0 {
+                removal.push((*n).to_string());
+            }
+        }
+        for n in &duplicates {
+            if local[*n].reason == 0 && !removal.iter().any(|r| r == *n) {
+                removal.push((*n).to_string());
+            }
+        }
+        removal.sort();
+        removal.dedup();
+
+        // Any installed pacman package outside the candidate set that depends
+        // on a candidate will make `pacman -Rns` refuse to remove it.
+        let candidates: std::collections::HashSet<&str> = duplicates
+            .iter()
+            .chain(related.iter())
+            .copied()
+            .collect();
+        let mut blockers: Vec<String> = Vec::new();
+        for (name, pkg) in &local {
+            if candidates.contains(name.as_str()) {
+                continue;
+            }
+            for dep in &pkg.depends {
+                let dn = pacman::dep_name(dep);
+                if candidates.contains(dn) {
+                    blockers.push(format!("{} -> {}", name, dn));
+                }
+            }
+        }
+        blockers.sort();
+        blockers.dedup();
+
         overlaps += 1;
         println!(
             "  {} {}  {}",
@@ -1013,19 +1075,26 @@ fn cmd_check() -> Result<()> {
         if !related.is_empty() {
             println!("      {} {}", ui::muted("related:"), related.join(", "));
         }
-        let mut hint: Vec<String> = Vec::new();
-        if duplicates.iter().any(|n| *n == app_name.as_str()) {
-            hint.push(app_name.clone());
+        if !blockers.is_empty() {
+            println!("      {} {}", ui::muted("blockers:"), blockers.join(", "));
         }
-        hint.extend(related.iter().map(|s| (*s).to_string()));
-        hint.sort();
-        hint.dedup();
-        if !hint.is_empty() {
-            println!(
-                "      {} {}",
-                ui::muted("remove:"),
-                ui::accent(format!("sudo pacman -Rns {}", hint.join(" ")))
-            );
+        if !removal.is_empty() {
+            if blockers.is_empty() {
+                println!(
+                    "      {} {}",
+                    ui::muted("remove:"),
+                    ui::accent(format!("sudo pacman -Rns {}", removal.join(" ")))
+                );
+            } else {
+                println!(
+                    "      {} {}",
+                    ui::muted("hint:"),
+                    ui::accent(format!(
+                        "migrate or remove the blocker(s) first, then remove: {}",
+                        removal.join(" ")
+                    ))
+                );
+            }
         }
         println!(
             "      {}",
@@ -1036,6 +1105,173 @@ fn cmd_check() -> Result<()> {
         println!(
             "  {} no pacman packages overlap ion apps",
             ui::tag("ok", ui::C_OK)
+        );
+    }
+    Ok(())
+}
+
+fn cmd_repair() -> Result<()> {
+    paths::ensure_dirs()?;
+    title_cmd("repair", "", "ion store");
+    let mut state = store::load_state()?;
+    let stats = store::repair_store_integrity(&state)?;
+    let store_dir = paths::store_dir();
+    let mut rewired = 0usize;
+    let mut failed: Vec<String> = Vec::new();
+    let names: Vec<String> = state.installed.keys().cloned().collect();
+    for name in names {
+        let Some(app) = state.installed.get(&name).cloned() else {
+            continue;
+        };
+        if app.packages.is_empty()
+            || app
+                .packages
+                .iter()
+                .any(|p| !store_dir.join(p).is_dir())
+        {
+            continue;
+        }
+        match store::wire_app(
+            &name,
+            &app.version,
+            &app.packages[0],
+            &app.packages,
+            &app.source,
+        ) {
+            Ok(new_app) => {
+                for old in app
+                    .wrappers
+                    .iter()
+                    .chain(app.desktops.iter())
+                    .chain(app.units.iter())
+                {
+                    let still_used = new_app
+                        .wrappers
+                        .iter()
+                        .chain(new_app.desktops.iter())
+                        .chain(new_app.units.iter())
+                        .any(|new| new == old);
+                    if !still_used {
+                        let p = Path::new(old);
+                        if p.exists() && store::is_ion_managed(p) {
+                            let _ = std::fs::remove_file(p);
+                        }
+                    }
+                }
+                state.installed.insert(name, new_app);
+                rewired += 1;
+            }
+            Err(e) => {
+                println!(
+                    "  {} {}  {}",
+                    ui::tag("fail", ui::C_ERR),
+                    ui::bold(&name),
+                    ui::err(format!("{:#}", e))
+                );
+                failed.push(name);
+            }
+        }
+    }
+    if rewired > 0 {
+        store::save_state(&state)?;
+    }
+    println!(
+        "  {} {}  {}",
+        ui::tag("ok", ui::C_OK),
+        ui::bold("store repaired"),
+        ui::muted(format!(
+            "{} temp entr{} removed ({}), {} orphan root(s) ({}), {} loose file(s) relinked, {} object(s) gc'd ({}), {} app(s) re-wired",
+            stats.tmp_removed,
+            if stats.tmp_removed == 1 { "y" } else { "ies" },
+            describe_size(stats.tmp_bytes),
+            stats.orphan_roots,
+            describe_size(stats.orphan_bytes),
+            stats.relinked,
+            stats.gc_objects,
+            describe_size(stats.gc_bytes),
+            rewired
+        ))
+    );
+    if !stats.missing.is_empty() {
+        println!(
+            "  {} {} {}",
+            ui::tag("warn", ui::C_WARN),
+            ui::bold("missing store packages"),
+            ui::muted(format!(
+                "{} referenced package(s) absent — reinstall those apps: {}",
+                stats.missing.len(),
+                stats.missing.join(", ")
+            ))
+        );
+    }
+    if !failed.is_empty() {
+        bail!("failed to re-wire {} app(s): {}", failed.len(), failed.join(", "));
+    }
+    if !stats.missing.is_empty() {
+        bail!("{} referenced package(s) missing from the store", stats.missing.len());
+    }
+    Ok(())
+}
+
+fn cmd_cache(action: &str) -> Result<()> {
+    if action != "prune" {
+        bail!("unknown cache action '{}' (use: ion cache prune)", action);
+    }
+    paths::ensure_dirs()?;
+    title_cmd("cache", "prune", "");
+    let cache = paths::cache_dir();
+    let mut removed = 0usize;
+    let mut bytes = 0u64;
+    let mut prune_dir = |dir: &Path, temp_only: bool| {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<std::path::PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for p in paths {
+            if p.is_dir() {
+                continue;
+            }
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
+            if temp_only {
+                let is_temp = name.ends_with(".tmp")
+                    || name.ends_with(".part")
+                    || name.ends_with(".adopt");
+                if !is_temp {
+                    continue;
+                }
+            } else if name == "doctor-cache.json" {
+                continue;
+            }
+            let sz = std::fs::symlink_metadata(&p).map(|m| m.len()).unwrap_or(0);
+            if std::fs::remove_file(&p).is_ok() {
+                removed += 1;
+                bytes += sz;
+            }
+        }
+    };
+    prune_dir(&cache, false);
+    prune_dir(&paths::sync_cache_dir(), true);
+    if removed == 0 {
+        println!(
+            "  {} {}",
+            ui::tag("ok", ui::C_OK),
+            ui::muted("cache already clean")
+        );
+    } else {
+        println!(
+            "  {} {} {}",
+            ui::tag("ok", ui::C_OK),
+            ui::bold("pruned cache"),
+            ui::muted(format!(
+                "{} file(s) · freed {}",
+                removed,
+                describe_size(bytes)
+            ))
         );
     }
     Ok(())
@@ -1072,8 +1308,174 @@ fn cmd_delete(targets: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn cmd_copy(targets: &[String], no_remove: bool, force: bool) -> Result<()> {
-    copy_packages(targets, no_remove, force, None, true)
+fn cmd_copy(targets: &[String], into: Option<&str>, no_remove: bool, force: bool) -> Result<()> {
+    match into {
+        Some(app) => copy_into_app(app, targets, no_remove),
+        None => copy_packages(targets, no_remove, force, None, true),
+    }
+}
+
+/// Add installed pacman package(s) to an existing ion app's closure, re-audit
+/// the combined closure, re-wire the app, and optionally remove the packages
+/// from pacman. Used for optional plugins/codecs that are not closure deps.
+fn copy_into_app(into: &str, targets: &[String], no_remove: bool) -> Result<()> {
+    paths::ensure_dirs()?;
+    let mut state = store::load_state()?;
+    let Some(existing) = state.installed.get(into).cloned() else {
+        bail!("no ion app named '{}'", into);
+    };
+    if existing.packages.is_empty() {
+        bail!("ion app '{}' has no packages", into);
+    }
+    let local = pacman::load_local_db()?;
+    let mut ctx = store::StoreCtx::new()?;
+    let store_dir = paths::store_dir();
+    let top_id = existing.packages[0].clone();
+    let mut closure_ids = existing.packages.clone();
+    let mut seen: std::collections::HashSet<String> = closure_ids.iter().cloned().collect();
+    let mut newly_added: Vec<String> = Vec::new();
+    let mut to_remove: Vec<String> = Vec::new();
+
+    let copy_res = (|| -> Result<()> {
+        for name in targets {
+            let closure = pacman::resolve_local_closure(name, &local)?;
+            title_cmd(
+                name,
+                &format!("-> {}", into),
+                &plural(closure.len(), "package"),
+            );
+            let total: u64 = closure.iter().map(|lp| lp.size).sum();
+            let mut prog = ui::Progress::new(&format!("copy {} into {}", name, into), total);
+            let mut done = 0u64;
+            for lp in &closure {
+                let id = lp.id();
+                if !store_dir.join(&id).is_dir()
+                    && ctx.copy_local_package(lp, &mut prog, done)?
+                {
+                    newly_added.push(id.clone());
+                }
+                done += lp.size;
+                prog.set(done);
+                if seen.insert(id.clone()) {
+                    closure_ids.push(id);
+                }
+            }
+            prog.finish();
+            to_remove.push(name.clone());
+        }
+        let dirs: Vec<std::path::PathBuf> = closure_ids
+            .iter()
+            .map(|id| store_dir.join(id))
+            .collect();
+        let new_dirs: Vec<std::path::PathBuf> = closure_ids
+            .iter()
+            .filter(|id| !existing.packages.contains(id))
+            .map(|id| store_dir.join(id))
+            .collect();
+        store::normalize_absolute_needed(&new_dirs)?;
+        store::normalize_absolute_symlinks(&new_dirs)?;
+        let report = store::audit_closure(&store_dir.join(&top_id), &dirs)?;
+        store::check_audit(&report, &format!("extending {}", into))?;
+        Ok(())
+    })();
+    if let Err(e) = copy_res {
+        for id in &newly_added {
+            let _ = std::fs::remove_dir_all(store_dir.join(id));
+        }
+        let _ = ctx.gc_objects();
+        return Err(e);
+    }
+
+    let app = store::wire_app(
+        into,
+        &existing.version,
+        &top_id,
+        &closure_ids,
+        &existing.source,
+    )?;
+    for old in existing
+        .wrappers
+        .iter()
+        .chain(existing.desktops.iter())
+        .chain(existing.units.iter())
+    {
+        let still_used = app
+            .wrappers
+            .iter()
+            .chain(app.desktops.iter())
+            .chain(app.units.iter())
+            .any(|new| new == old);
+        if !still_used {
+            let p = Path::new(old);
+            if p.exists() && store::is_ion_managed(p) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+    let added = closure_ids.len() - existing.packages.len();
+    let n_wrappers = app.wrappers.len();
+    let n_desktops = app.desktops.len();
+    let n_units = app.units.len();
+    state.installed.insert(into.to_string(), app);
+    store::save_state(&state)?;
+    let mut parts = vec![
+        plural(added, "pkg"),
+        plural(n_wrappers, "wrapper"),
+        plural(n_desktops, "desktop"),
+    ];
+    if n_units > 0 {
+        parts.push(plural(n_units, "user unit"));
+    }
+    println!(
+        "  {} {} {} {}  {}",
+        ui::tag("ok", ui::C_OK),
+        ui::bold("extended"),
+        ui::bold(into),
+        ui::accent(&existing.version),
+        ui::muted(parts.join(" · "))
+    );
+    remove_or_report_pacman(&to_remove, no_remove);
+    Ok(())
+}
+
+fn remove_or_report_pacman(to_remove: &[String], no_remove: bool) {
+    if to_remove.is_empty() {
+        return;
+    }
+    if no_remove {
+        println!(
+            "  {} {}  {}",
+            ui::tag("warn", ui::C_WARN),
+            ui::bold("left in pacman"),
+            ui::muted(format!("sudo pacman -Rns {}", to_remove.join(" ")))
+        );
+    } else {
+        match store::remove_pacman_packages(to_remove) {
+            Ok(()) => println!(
+                "  {} {} {}",
+                ui::tag("ok", ui::C_OK),
+                ui::bold("removed from pacman"),
+                ui::muted(to_remove.join(", "))
+            ),
+            Err(e) => {
+                println!(
+                    "  {} {}  {}",
+                    ui::tag("warn", ui::C_WARN),
+                    ui::warn("pacman removal failed"),
+                    ui::muted(format!("{:#}", e))
+                );
+                if Path::new("/var/lib/pacman/db.lck").exists() {
+                    println!(
+                        "  {} {}",
+                        ui::muted("note:"),
+                        ui::muted(
+                            "stale /var/lib/pacman/db.lck -> sudo rm /var/lib/pacman/db.lck"
+                        )
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn copy_packages(
@@ -1222,51 +1624,17 @@ fn copy_packages(
             parts.push(plural(n_units, "user unit"));
         }
         println!(
-            "  {} {} {}  {}",
+            "  {} {} {} {}  {}",
             ui::tag("ok", ui::C_OK),
             ui::bold("copied"),
-            format!("{} {}", ui::bold(name), ui::accent(&version)),
+            ui::bold(name),
+            ui::accent(&version),
             ui::muted(parts.join(" · "))
         );
         to_remove.push(name.clone());
     }
 
-    if !to_remove.is_empty() {
-        if no_remove {
-            println!(
-                "  {} {}  {}",
-                ui::tag("warn", ui::C_WARN),
-                ui::bold("left in pacman"),
-                ui::muted(format!("sudo pacman -Rns {}", to_remove.join(" ")))
-            );
-        } else {
-            match store::remove_pacman_packages(&to_remove) {
-                Ok(()) => println!(
-                    "  {} {} {}",
-                    ui::tag("ok", ui::C_OK),
-                    ui::bold("removed from pacman"),
-                    ui::muted(to_remove.join(", "))
-                ),
-                Err(e) => {
-                    println!(
-                        "  {} {}  {}",
-                        ui::tag("warn", ui::C_WARN),
-                        ui::warn("pacman removal failed"),
-                        ui::muted(format!("{:#}", e))
-                    );
-                    if Path::new("/var/lib/pacman/db.lck").exists() {
-                        println!(
-                            "  {} {}",
-                            ui::muted("note:"),
-                            ui::muted(
-                                "stale /var/lib/pacman/db.lck -> sudo rm /var/lib/pacman/db.lck"
-                            )
-                        );
-                    }
-                }
-            }
-        }
-    }
+    remove_or_report_pacman(&to_remove, no_remove);
     if !blocked.is_empty() {
         bail!(
             "refused {} package(s) without --force: {}",

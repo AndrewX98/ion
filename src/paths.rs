@@ -73,12 +73,30 @@ pub fn ensure_dirs() -> Result<()> {
     Ok(())
 }
 
+fn env_path(var: &str, default: &str) -> PathBuf {
+    std::env::var(var)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(default))
+}
+
 pub fn pacman_local_dir() -> PathBuf {
-    PathBuf::from("/var/lib/pacman/local")
+    env_path("ION_PACMAN_LOCAL", "/var/lib/pacman/local")
 }
 
 pub fn pacman_sync_dir() -> PathBuf {
-    PathBuf::from("/var/lib/pacman/sync")
+    env_path("ION_PACMAN_SYNC", "/var/lib/pacman/sync")
+}
+
+pub fn pacman_conf() -> PathBuf {
+    env_path("ION_PACMAN_CONF", "/etc/pacman.conf")
+}
+
+/// Filesystem root used when reading files of installed pacman packages.
+/// Production uses `/`; tests point this at a temporary fake root.
+pub fn root_dir() -> PathBuf {
+    env_path("ION_ROOT", "/")
 }
 
 pub fn sync_cache_dir() -> PathBuf {
@@ -86,7 +104,7 @@ pub fn sync_cache_dir() -> PathBuf {
 }
 
 pub fn pacman_cache_dir() -> PathBuf {
-    PathBuf::from("/var/cache/pacman/pkg")
+    env_path("ION_PACMAN_CACHE", "/var/cache/pacman/pkg")
 }
 
 /// Exclusive advisory lock held for the lifetime of the returned guard.

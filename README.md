@@ -20,10 +20,15 @@ ion update <pkg>...    # (u) update ion-managed app(s) to the newest repo versio
 ion update all         # (u all) update every app installed in the ion store
 ion delete <pkg>...    # (d) delete ion app and unreferenced store packages
 ion list               # (l) list apps installed in the ion store
-ion check              # (c) check for pacman packages overlapping ion apps
+ion check              # (c) check for pacman packages overlapping ion apps,
+                       # including reverse-dependency blockers
+ion repair             # (r) clean temp/orphan store entries, relink loose files,
+                       # garbage-collect objects, re-wire wrappers/desktops/units
+ion cache prune        # (k) delete downloaded archives and partial downloads
 ion migrate <pkg>...   # (m) copy an installed pacman package + closure into the
                        # ion store, wire it up, then `sudo pacman -Rns` it
 ion migrate --no-remove ...  # copy only, leave the pacman package installed
+ion migrate --into <app> <pkg>...  # add packages/plugins to an existing app's closure
 ion doctor [pkg...]    # (h) audit installed packages: safe-to-try / caution /
                        # toolchain / library / keep-pacman
 ion doctor pacman      # health check for the host pacman install (lock, sync
@@ -36,7 +41,8 @@ ion apply safe --no-remove  # copy without running pacman -Rns
 ```
 
 Alias map: `search`/`s`, `install`/`i`, `update`/`u`, `delete`/`d`,
-`list`/`l`, `check`/`c`, `migrate`/`m`, `doctor`/`h`, `apply`/`a`.
+`list`/`l`, `check`/`c`, `repair`/`r`, `cache`/`k`, `migrate`/`m`,
+`doctor`/`h`, `apply`/`a`.
 
 `ion doctor pacman` and `ion doctor ion` are read-only health checks for the
 two halves of the system; `ion doctor` with no arguments (or with package
@@ -106,16 +112,29 @@ step matters. Prefer official upstream binaries/AppImages for fast-moving apps
   same-device hardlink when permissions allow, then a plain copy), so it does
   not duplicate the package's bytes on disk. `ion d` removes package roots not
   used by any remaining app and garbage-collects unreferenced objects.
-- **One writer at a time**: commands that modify state/store (`install`,
-  `update`, `delete`, `migrate`, `apply`) take an exclusive `flock` on
-  `~/.local/share/ion/.lock` and fail fast with the holder's pid if another
-  ion process is active.
+- **One writer at a time**: commands that modify state/store/cache (`install`,
+  `update`, `delete`, `migrate`, `apply`, `repair`, `cache`) take an exclusive
+  `flock` on `~/.local/share/ion/.lock` and fail fast with the holder's pid if
+  another ion process is active.
 - **Wrappers**: binaries from `usr/bin`, `opt/*/bin` (and desktop `Exec`
   targets) are wrapped into `~/.local/bin` with `LD_LIBRARY_PATH`, `PATH` and
   `XDG_DATA_DIRS` pointing at the closure. `.desktop` files are rewritten with
   absolute wrapper/icon paths and installed into
   `~/.local/share/applications`. Wrappers/desktop files created by ion carry an
   `ion-managed` marker and never overwrite user files.
+- **Toolchain layouts**: JDK closures (`usr/lib/jvm/<name>`) get `JAVA_HOME`
+  exported in every wrapper, `$JAVA_HOME/bin` on `PATH`, and wrappers for all
+  JVM tools. TeX Live closures get a hardlinked merged tree under
+  `$ION_HOME/merged/<app>-texmf` combining `texmf-dist`, `etc/texmf` and
+  `var/lib/texmf` (plus generated formats/maps from the migration source),
+  with `TEXMFCNF`, `TEXMFDIST`, `TEXMFSYSCONFIG` and `TEXMFSYSVAR` exported and
+  the TeX binaries wrapped. `.NET` closures likewise get a merged
+  `DOTNET_ROOT`; closures with user systemd units/D-Bus services get rewritten
+  copies under the user config/data dirs.
+- **Check**: `ion check` matches pacman packages overlapping each ion app's
+  closure, reports explicit packages as removal candidates, and computes
+  reverse-dependency blockers so it does not suggest a `sudo pacman -Rns`
+  command that pacman will refuse; blockers must be migrated or removed first.
 
 ## Paths (overridable for testing)
 
@@ -126,3 +145,20 @@ step matters. Prefer official upstream binaries/AppImages for fast-moving apps
 - `ION_SYNC_TTL` — sync metadata TTL in seconds (default `21600`, 6h; `0` = every run)
 - `ION_SYNC_RETRY` — retry backoff after a failed refresh in seconds (default `300`)
 - `ION_DOWNLOAD_JOBS` — parallel package download workers (default `4`, max `16`)
+- `ION_PACMAN_LOCAL` — default `/var/lib/pacman/local` (local package DB)
+- `ION_PACMAN_SYNC` — default `/var/lib/pacman/sync` (sync DB directory)
+- `ION_PACMAN_CACHE` — default `/var/cache/pacman/pkg` (package archive cache)
+- `ION_PACMAN_CONF` — default `/etc/pacman.conf` (repository config)
+- `ION_ROOT` — default `/` (filesystem root used when reading installed package files)
+
+## Development
+
+```sh
+cargo test          # unit tests + integration tests with a temp ION_HOME and fake pacman DBs
+cargo clippy --all-targets -- -D warnings
+```
+
+Integration tests live in `tests/` and use `tests/common/mod.rs` to create a
+hermetic environment (temp `ION_HOME`/`ION_CACHE`/`ION_BIN`, fake pacman
+local/sync databases and a fake `ION_ROOT`) so no host state or network is
+touched. CI runs the same checks on pushes and pull requests.

@@ -244,8 +244,8 @@ impl Table {
             return String::new();
         }
         let mut widths: Vec<usize> = Vec::with_capacity(n);
-        for i in 0..n {
-            let hw = char_len(&self.headers[i]);
+        for (i, header) in self.headers.iter().enumerate() {
+            let hw = char_len(header);
             let rw = self
                 .rows
                 .iter()
@@ -264,12 +264,10 @@ impl Table {
         let max_sum = max_inner.saturating_sub(2 + sep_total);
         while widths.iter().sum::<usize>() > max_sum {
             let mut best: Option<(usize, usize)> = None;
-            for i in 0..n {
+            for (i, w) in widths.iter().enumerate() {
                 let minw = if i == n - 1 { 8 } else { 4 };
-                if widths[i] > minw {
-                    if best.map(|(_, bw)| widths[i] > bw).unwrap_or(true) {
-                        best = Some((i, widths[i]));
-                    }
+                if *w > minw && best.map(|(_, bw)| *w > bw).unwrap_or(true) {
+                    best = Some((i, *w));
                 }
             }
             match best {
@@ -290,11 +288,11 @@ impl Table {
         ));
         // header
         let mut line = format!("{}{} ", pad, border("│"));
-        for i in 0..n {
+        for (i, header) in self.headers.iter().enumerate() {
             if i > 0 {
                 line.push_str(&border(" │ "));
             }
-            let cell = Cell::new(self.headers[i].to_uppercase()).muted().bold();
+            let cell = Cell::new(header.to_uppercase()).muted().bold();
             line.push_str(&render_cell(&cell, widths[i], false));
         }
         line.push(' ');
@@ -318,7 +316,7 @@ impl Table {
             };
             for (ci, chunk) in chunks.iter().enumerate() {
                 let mut line = format!("{}{} ", pad, border("│"));
-                for i in 0..n {
+                for (i, width) in widths.iter().enumerate() {
                     if i > 0 {
                         line.push_str(&border(" │ "));
                     }
@@ -333,7 +331,7 @@ impl Table {
                     } else {
                         Cell::new("")
                     };
-                    line.push_str(&render_cell(&cell, widths[i], self.right[i]));
+                    line.push_str(&render_cell(&cell, *width, self.right[i]));
                 }
                 line.push(' ');
                 line.push_str(&border("│"));
@@ -444,7 +442,7 @@ impl Progress {
         }
         self.pos = self.total;
         self.draw();
-        eprint!("\n");
+        eprintln!();
         let _ = io::stderr().flush();
         self.finished = true;
     }
