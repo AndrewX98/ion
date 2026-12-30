@@ -42,12 +42,8 @@ pub struct TestEnv {
 impl TestEnv {
     pub fn new(label: &str) -> Self {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let base = std::env::temp_dir().join(format!(
-            "ion-it-{}-{}-{}",
-            label,
-            std::process::id(),
-            n
-        ));
+        let base =
+            std::env::temp_dir().join(format!("ion-it-{}-{}-{}", label, std::process::id(), n));
         let _ = fs::remove_dir_all(&base);
         let home = base.join("home");
         let ion_home = base.join("ion");
@@ -234,11 +230,7 @@ impl TestEnv {
     }
 
     pub fn write_sync_db(&self, repo: &str) {
-        let pkgs = self
-            .sync_pkgs
-            .get(repo)
-            .cloned()
-            .unwrap_or_default();
+        let pkgs = self.sync_pkgs.get(repo).cloned().unwrap_or_default();
         let gz = GzEncoder::new(Vec::new(), Compression::default());
         let mut tar = tar::Builder::new(gz);
         for p in &pkgs {

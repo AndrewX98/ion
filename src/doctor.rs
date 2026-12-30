@@ -112,7 +112,7 @@ fn human_kb(kb: u64) -> String {
     describe_size(kb.saturating_mul(1024))
 }
 
-fn du_kb(paths: &[PathBuf]) -> u64 {
+pub(crate) fn du_kb(paths: &[PathBuf]) -> u64 {
     let existing: Vec<&PathBuf> = paths.iter().filter(|p| p.exists()).collect();
     if existing.is_empty() {
         return 0;
@@ -128,14 +128,15 @@ fn du_kb(paths: &[PathBuf]) -> u64 {
     let mut total = 0u64;
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         if let Some(first) = line.split_whitespace().next()
-            && let Ok(v) = first.parse::<u64>() {
-                total += v;
-            }
+            && let Ok(v) = first.parse::<u64>()
+        {
+            total += v;
+        }
     }
     total
 }
 
-fn free_bytes(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn free_bytes(path: &Path) -> Option<(u64, u64)> {
     let c = CString::new(path.as_os_str().as_bytes()).ok()?;
     unsafe {
         let mut s: libc::statvfs = std::mem::zeroed();
@@ -247,7 +248,9 @@ pub fn pacman_doctor() -> Result<()> {
         if running_procs(&["pacman", "paru", "yay", "pikaur"]) {
             c.ok("db.lck held by a running pacman transaction");
         } else {
-            c.fail("stale db lock at /var/lib/pacman/db.lck — remove: sudo rm /var/lib/pacman/db.lck");
+            c.fail(
+                "stale db lock at /var/lib/pacman/db.lck — remove: sudo rm /var/lib/pacman/db.lck",
+            );
         }
     } else {
         c.ok("no stale db lock");
@@ -400,10 +403,7 @@ pub fn pacman_doctor() -> Result<()> {
     if dups.is_empty() {
         c.ok("no duplicate local-db entries");
     } else {
-        c.fail(format!(
-            "duplicate entries in local db: {}",
-            dups.join(" ")
-        ));
+        c.fail(format!("duplicate entries in local db: {}", dups.join(" ")));
     }
 
     // orphans / foreign
@@ -429,35 +429,34 @@ pub fn pacman_doctor() -> Result<()> {
     }
 
     // pacnew / pacsave / pacorig
-    let pac_files: Vec<String> =
-        command_output(
-            "find",
-            &[
-                "/etc",
-                "-xdev",
-                "(",
-                "-name",
-                "*.pacnew",
-                "-o",
-                "-name",
-                "*.pacsave",
-                "-o",
-                "-name",
-                "*.pacorig",
-                ")",
-                "-print",
-            ],
-        )
-        .map(|s| {
-            let mut v: Vec<String> = s
-                .lines()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect();
-            v.sort();
-            v
-        })
-        .unwrap_or_default();
+    let pac_files: Vec<String> = command_output(
+        "find",
+        &[
+            "/etc",
+            "-xdev",
+            "(",
+            "-name",
+            "*.pacnew",
+            "-o",
+            "-name",
+            "*.pacsave",
+            "-o",
+            "-name",
+            "*.pacorig",
+            ")",
+            "-print",
+        ],
+    )
+    .map(|s| {
+        let mut v: Vec<String> = s
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        v.sort();
+        v
+    })
+    .unwrap_or_default();
     if pac_files.is_empty() {
         c.ok("no .pacnew/.pacsave/.pacorig files in /etc");
     } else {
@@ -518,9 +517,15 @@ pub fn pacman_doctor() -> Result<()> {
             cache.display()
         );
         if kb > 5 * 1024 * 1024 {
-            c.warn(format!("{} — clean with: sudo pacman -Sc (or paccache -rk1)", msg));
+            c.warn(format!(
+                "{} — clean with: sudo pacman -Sc (or paccache -rk1)",
+                msg
+            ));
         } else if kb > 2 * 1024 * 1024 {
-            c.warn(format!("{} — getting large; consider: sudo pacman -Sc", msg));
+            c.warn(format!(
+                "{} — getting large; consider: sudo pacman -Sc",
+                msg
+            ));
         } else {
             c.ok(msg);
         }
@@ -613,7 +618,12 @@ pub fn ion_doctor() -> Result<()> {
     let ion_bin = std::env::var_os("PATH").and_then(|path| {
         std::env::split_paths(&path)
             .map(|d| d.join("ion"))
-            .find(|p| p.is_file() && p.metadata().map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false))
+            .find(|p| {
+                p.is_file()
+                    && p.metadata()
+                        .map(|m| m.permissions().mode() & 0o111 != 0)
+                        .unwrap_or(false)
+            })
     });
     match &ion_bin {
         Some(p) => {
@@ -656,7 +666,11 @@ pub fn ion_doctor() -> Result<()> {
         match store::load_state() {
             Ok(s) => s,
             Err(e) => {
-                c.fail(format!("state unreadable: {}: {:#}", state_file.display(), e));
+                c.fail(format!(
+                    "state unreadable: {}: {:#}",
+                    state_file.display(),
+                    e
+                ));
                 store::State::default()
             }
         }
@@ -722,7 +736,10 @@ pub fn ion_doctor() -> Result<()> {
         ));
         c.detail(format!("e.g. {}", head_sample(&missing, 6).join(", ")));
     } else if !refs.is_empty() {
-        c.ok(format!("all {} referenced package roots present", refs.len()));
+        c.ok(format!(
+            "all {} referenced package roots present",
+            refs.len()
+        ));
     }
     let mut orphans: Vec<String> = store_ids.difference(&refs).cloned().collect();
     orphans.sort();
@@ -799,10 +816,7 @@ pub fn ion_doctor() -> Result<()> {
     }
     if broken.is_empty() {
         if !wrappers.is_empty() {
-            c.ok(format!(
-                "wrappers: {} ok (targets resolve)",
-                wrappers.len()
-            ));
+            c.ok(format!("wrappers: {} ok (targets resolve)", wrappers.len()));
         }
     } else {
         c.fail(format!(
@@ -840,14 +854,15 @@ pub fn ion_doctor() -> Result<()> {
     // stray ion-managed wrappers on disk
     let mut disk_managed: HashSet<String> = HashSet::new();
     if bin_dir.is_dir()
-        && let Ok(rd) = fs::read_dir(&bin_dir) {
-            for ent in rd.flatten() {
-                let p = ent.path();
-                if is_managed_wrapper(&p) {
-                    disk_managed.insert(p.to_string_lossy().into_owned());
-                }
+        && let Ok(rd) = fs::read_dir(&bin_dir)
+    {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if is_managed_wrapper(&p) {
+                disk_managed.insert(p.to_string_lossy().into_owned());
             }
         }
+    }
     let mut stray: Vec<String> = disk_managed.difference(&wrappers).cloned().collect();
     stray.sort();
     if !stray.is_empty() {
@@ -945,18 +960,19 @@ pub fn ion_doctor() -> Result<()> {
     let apps_dir = paths::apps_dir();
     let mut stray_d: Vec<String> = Vec::new();
     if apps_dir.is_dir()
-        && let Ok(rd) = fs::read_dir(&apps_dir) {
-            for ent in rd.flatten() {
-                let p = ent.path();
-                let s = p.to_string_lossy().into_owned();
-                if desktops.contains(&s) {
-                    continue;
-                }
-                if is_managed_desktop(&p) {
-                    stray_d.push(s);
-                }
+        && let Ok(rd) = fs::read_dir(&apps_dir)
+    {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            let s = p.to_string_lossy().into_owned();
+            if desktops.contains(&s) {
+                continue;
+            }
+            if is_managed_desktop(&p) {
+                stray_d.push(s);
             }
         }
+    }
     stray_d.sort();
     if !stray_d.is_empty() {
         let names: Vec<String> = stray_d
@@ -982,10 +998,7 @@ pub fn ion_doctor() -> Result<()> {
     let mut tmp_entries: HashSet<String> = HashSet::new();
     for (rel, abs) in store::walk_entries(&store_root) {
         let rel_s = rel.to_string_lossy();
-        if rel_s
-            .split('/')
-            .any(|comp| comp.starts_with(".tmp-"))
-        {
+        if rel_s.split('/').any(|comp| comp.starts_with(".tmp-")) {
             tmp_entries.insert(rel_s.into_owned());
         }
         let Ok(md) = fs::symlink_metadata(&abs) else {
@@ -1000,13 +1013,14 @@ pub fn ion_doctor() -> Result<()> {
         }
     }
     if store_root.is_dir()
-        && let Ok(rd) = fs::read_dir(&store_root) {
-            for ent in rd.flatten() {
-                if ent.file_name().to_string_lossy().starts_with(".tmp-") {
-                    tmp_entries.insert(ent.file_name().to_string_lossy().into_owned());
-                }
+        && let Ok(rd) = fs::read_dir(&store_root)
+    {
+        for ent in rd.flatten() {
+            if ent.file_name().to_string_lossy().starts_with(".tmp-") {
+                tmp_entries.insert(ent.file_name().to_string_lossy().into_owned());
             }
         }
+    }
     dangling.sort();
     if !dangling.is_empty() {
         c.warn(format!(
@@ -1165,7 +1179,9 @@ pub fn ion_doctor() -> Result<()> {
     c.finish("ion doctor");
     println!(
         "  {}",
-        ui::muted("ion doctor ion checks the store; `ion doctor` audits pacman packages for migration.")
+        ui::muted(
+            "ion doctor ion checks the store; `ion doctor` audits pacman packages for migration."
+        )
     );
     println!();
     Ok(())

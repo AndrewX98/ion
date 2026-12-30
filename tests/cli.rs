@@ -12,10 +12,7 @@ fn add_demo_app(env: &TestEnv) {
         "1.0-1",
         &["libfake"],
         &[],
-        &[
-            "usr/bin/fakeapp",
-            "usr/share/applications/fakeapp.desktop",
-        ],
+        &["usr/bin/fakeapp", "usr/share/applications/fakeapp.desktop"],
     );
     env.add_local_pkg("libfake", "1.0-1", &[], &[], &["usr/lib/libfake.so"]);
     env.write_root_file("usr/bin/fakeapp", b"#!/bin/sh\necho hi\n", 0o755);
@@ -31,13 +28,7 @@ fn add_demo_app(env: &TestEnv) {
 fn search_reads_fake_sync_and_local_dbs() {
     let mut env = TestEnv::new("search");
     env.add_sync_pkg("testrepo", "faketool", "1.2-1", "fake widget", &[], &[]);
-    env.add_local_pkg(
-        "faketool",
-        "1.2-1",
-        &[],
-        &[],
-        &["usr/bin/faketool"],
-    );
+    env.add_local_pkg("faketool", "1.2-1", &[], &[], &["usr/bin/faketool"]);
     let out = env.stdout(&["search", "faketool"]);
     assert!(out.contains("faketool"), "output:\n{}", out);
     assert!(out.contains("1.2-1"), "output:\n{}", out);
@@ -64,9 +55,7 @@ fn migrate_list_and_delete_with_fake_root() {
     assert!(wrapper.exists());
     let wtext = fs::read_to_string(&wrapper).unwrap();
     assert!(wtext.contains("ion-managed by ion: fakeapp"));
-    let store_bin = env
-        .store_dir()
-        .join("fakeapp-1.0-1/usr/bin/fakeapp");
+    let store_bin = env.store_dir().join("fakeapp-1.0-1/usr/bin/fakeapp");
     assert!(store_bin.exists());
     assert!(env.apps.join("fakeapp.desktop").exists());
 
@@ -76,6 +65,11 @@ fn migrate_list_and_delete_with_fake_root() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "hi\n");
 
     let list = env.stdout(&["list"]);
+    assert!(list.contains("APPS"), "{}", list);
+    assert!(list.contains("PACKAGES"), "{}", list);
+    assert!(list.contains("STORE USED"), "{}", list);
+    assert!(list.contains("CACHE"), "{}", list);
+    assert!(list.contains("FREE DISK"), "{}", list);
     assert!(list.contains("fakeapp"), "{}", list);
     assert!(list.contains("1.0-1"), "{}", list);
 
@@ -151,13 +145,7 @@ fn check_reports_blockers_and_skips_unsafe_remove_hint() {
 fn check_suggests_pacman_remove_when_unblocked() {
     let env = TestEnv::new("check-clean");
     env.add_local_pkg("gadget", "1.0-1", &[], &[], &["usr/bin/gadget"]);
-    env.add_local_pkg(
-        "gadget-extra",
-        "1.0-1",
-        &["gadget"],
-        &[],
-        &[],
-    );
+    env.add_local_pkg("gadget-extra", "1.0-1", &["gadget"], &[], &[]);
     env.write_root_file("usr/bin/gadget", b"#!/bin/sh\ntrue\n", 0o755);
 
     env.run_ok(&["migrate", "--no-remove", "--force", "gadget"]);
@@ -175,9 +163,7 @@ fn repair_fixes_temps_orphans_loose_files_and_wrappers() {
     let env = TestEnv::new("repair");
     add_demo_app(&env);
     env.run_ok(&["migrate", "--no-remove", "fakeapp"]);
-    let store_bin = env
-        .store_dir()
-        .join("fakeapp-1.0-1/usr/bin/fakeapp");
+    let store_bin = env.store_dir().join("fakeapp-1.0-1/usr/bin/fakeapp");
     let ino_before = fs::metadata(&store_bin).unwrap().ino();
     assert!(fs::metadata(&store_bin).unwrap().nlink() >= 2);
 
@@ -303,21 +289,14 @@ fn texlive_layout_merges_texmf_trees_and_exports_env() {
         "1.0-1",
         &["texlive-basic"],
         &[],
-        &[
-            "usr/share/texmf-dist/tex/b.txt",
-            "usr/bin/extra-tex",
-        ],
+        &["usr/share/texmf-dist/tex/b.txt", "usr/bin/extra-tex"],
     );
     env.write_root_file(
         "usr/bin/fake-tex",
         b"#!/bin/sh\necho \"DIST=$TEXMFDIST\"\ncat \"$TEXMFDIST/tex/a.txt\"\ncat \"$TEXMFDIST/tex/b.txt\"\n",
         0o755,
     );
-    env.write_root_file(
-        "usr/bin/extra-tex",
-        b"#!/bin/sh\necho extra\n",
-        0o755,
-    );
+    env.write_root_file("usr/bin/extra-tex", b"#!/bin/sh\necho extra\n", 0o755);
     env.write_root_file("usr/share/texmf-dist/tex/a.txt", b"A\n", 0o644);
     env.write_root_file("usr/share/texmf-dist/tex/b.txt", b"B\n", 0o644);
     env.write_root_file(
@@ -348,7 +327,10 @@ fn texlive_layout_merges_texmf_trees_and_exports_env() {
 
     let wrapper = env.bin.join("fake-tex");
     assert!(wrapper.exists(), "fake-tex wrapper missing");
-    assert!(env.bin.join("extra-tex").exists(), "extra-tex wrapper missing");
+    assert!(
+        env.bin.join("extra-tex").exists(),
+        "extra-tex wrapper missing"
+    );
     let out = Command::new(&wrapper).env_clear().output().unwrap();
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
@@ -378,7 +360,11 @@ fn mutating_command_fails_fast_while_store_lock_is_held() {
     let out = env.run(&["delete", "whatever"]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("another ion process is using the store"), "{}", err);
+    assert!(
+        err.contains("another ion process is using the store"),
+        "{}",
+        err
+    );
     drop(lock_file);
     env.run_ok(&["delete", "whatever"]);
 }

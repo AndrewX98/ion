@@ -354,6 +354,84 @@ impl Table {
     }
 }
 
+/// Print a compact dashboard strip of metric cards.
+pub fn cards(items: &[(&str, String, Tone)], indent: usize) {
+    if items.is_empty() {
+        return;
+    }
+    let widths: Vec<usize> = items
+        .iter()
+        .map(|(label, value, _)| char_len(label).max(char_len(value)))
+        .collect();
+    let limit = term_width().saturating_sub(indent).max(20);
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut cur: Vec<usize> = Vec::new();
+    let mut cur_w = 0usize;
+    for (i, w) in widths.iter().enumerate() {
+        let box_w = w + 4;
+        let gap = if cur.is_empty() { 0 } else { 1 };
+        if !cur.is_empty() && cur_w + gap + box_w > limit {
+            groups.push(std::mem::take(&mut cur));
+            cur_w = 0;
+        }
+        if !cur.is_empty() {
+            cur_w += 1;
+        }
+        cur.push(i);
+        cur_w += box_w;
+    }
+    if !cur.is_empty() {
+        groups.push(cur);
+    }
+    let pad = " ".repeat(indent);
+    for grp in groups {
+        let mut top = String::new();
+        let mut labels = String::new();
+        let mut values = String::new();
+        let mut bottom = String::new();
+        for (k, &i) in grp.iter().enumerate() {
+            let gap = if k == 0 { "" } else { " " };
+            let (label, value, tone) = &items[i];
+            let inner = widths[i] + 2;
+            top.push_str(&format!(
+                "{}{}{}{}",
+                gap,
+                border("╭"),
+                border("─".repeat(inner)),
+                border("╮")
+            ));
+            bottom.push_str(&format!(
+                "{}{}{}{}",
+                gap,
+                border("╰"),
+                border("─".repeat(inner)),
+                border("╯")
+            ));
+            let lp = format!("{}{}", label, " ".repeat(widths[i] - char_len(label)));
+            labels.push_str(&format!(
+                "{}{} {} {}",
+                gap,
+                border("│"),
+                muted(lp),
+                border("│")
+            ));
+            let vp = format!("{}{}", value, " ".repeat(widths[i] - char_len(value)));
+            let vc = tone_rgb(*tone).unwrap_or(C_TEXT);
+            values.push_str(&format!(
+                "{}{} {} {}",
+                gap,
+                border("│"),
+                paint(vp, vc, true),
+                border("│")
+            ));
+        }
+        println!("{}{}", pad, top);
+        println!("{}{}", pad, labels);
+        println!("{}{}", pad, values);
+        println!("{}{}", pad, bottom);
+    }
+}
+
 pub fn progress_enabled(total: u64) -> bool {
     io::stderr().is_terminal() && total >= 256 * 1024
 }

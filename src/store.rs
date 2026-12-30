@@ -169,8 +169,7 @@ impl StoreCtx {
             let tmp = self.make_temp(&self.objects.clone())?;
             if let Err(e) = install_object_from_path(src, &tmp, mode) {
                 let _ = fs::remove_file(&tmp);
-                return Err(e)
-                    .with_context(|| format!("staging object from {}", src.display()));
+                return Err(e).with_context(|| format!("staging object from {}", src.display()));
             }
             if let Err(e) = fs::rename(&tmp, &obj) {
                 let _ = fs::remove_file(&tmp);
@@ -402,11 +401,11 @@ fn install_object_from_path(src: &Path, dest: &Path, mode: u32) -> Result<()> {
     // permission bits, so we never chmod the live /usr file we are sharing.
     if let Ok(md) = fs::symlink_metadata(src)
         && md.file_type().is_file()
-            && (md.mode() & 0o7777) == mode
-            && fs::hard_link(src, dest).is_ok()
-        {
-            return Ok(());
-        }
+        && (md.mode() & 0o7777) == mode
+        && fs::hard_link(src, dest).is_ok()
+    {
+        return Ok(());
+    }
     let _ = fs::remove_file(dest);
     fs::copy(src, dest).with_context(|| format!("copying {}", src.display()))?;
     fs::set_permissions(dest, fs::Permissions::from_mode(mode))?;
@@ -418,10 +417,7 @@ fn reflink(src: &Path, dest: &Path) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     const FICLONE: libc::c_ulong = 0x4004_9409;
     let sf = File::open(src)?;
-    let df = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(dest)?;
+    let df = OpenOptions::new().write(true).create_new(true).open(dest)?;
     let rc = unsafe { libc::ioctl(df.as_raw_fd(), FICLONE as _, sf.as_raw_fd()) };
     if rc != 0 {
         return Err(std::io::Error::last_os_error());
@@ -464,9 +460,10 @@ fn extract_stream<R: Read>(reader: R, staging: &Path, ctx: &mut StoreCtx) -> Res
         }
         let mut comps = rel.components();
         if let Some(Component::Normal(first)) = comps.next()
-            && first.to_string_lossy().starts_with('.') {
-                continue; // skip .PKGINFO, .MTREE, .INSTALL, .BUILDINFO
-            }
+            && first.to_string_lossy().starts_with('.')
+        {
+            continue; // skip .PKGINFO, .MTREE, .INSTALL, .BUILDINFO
+        }
         let etype = entry.header().entry_type();
         let mode = entry.header().mode().unwrap_or(0o644);
         let dest = staging.join(&rel);
@@ -560,27 +557,31 @@ pub struct AuditReport {
 
 fn host_glibc_version() -> String {
     if let Ok(out) = Command::new("getconf").arg("GNU_LIBC_VERSION").output()
-        && out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout);
-            if let Some(v) = s.split_whitespace().last() {
-                return v.to_string();
-            }
+        && out.status.success()
+    {
+        let s = String::from_utf8_lossy(&out.stdout);
+        if let Some(v) = s.split_whitespace().last() {
+            return v.to_string();
         }
+    }
     "0".to_string()
 }
 
 fn host_sonames() -> HashSet<String> {
     let mut set = HashSet::new();
     if let Ok(out) = Command::new("ldconfig").arg("-p").output()
-        && out.status.success() {
-            for line in String::from_utf8_lossy(&out.stdout).lines() {
-                let line = line.trim();
-                if let Some(tok) = line.split_whitespace().next()
-                    && !tok.is_empty() && tok != "ldconfig" {
-                        set.insert(tok.to_string());
-                    }
+        && out.status.success()
+    {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let line = line.trim();
+            if let Some(tok) = line.split_whitespace().next()
+                && !tok.is_empty()
+                && tok != "ldconfig"
+            {
+                set.insert(tok.to_string());
             }
         }
+    }
     for s in ["ld-linux-x86-64.so.2", "linux-vdso.so.1", "libc.so.6"] {
         set.insert(s.to_string());
     }
@@ -781,9 +782,10 @@ fn audit_entries(
         };
         if md.file_type().is_symlink() {
             if let Ok(t) = fs::read_link(abs)
-                && let Some(n) = t.file_name().and_then(|s| s.to_str()) {
-                    closure_so.insert(n.to_string());
-                }
+                && let Some(n) = t.file_name().and_then(|s| s.to_str())
+            {
+                closure_so.insert(n.to_string());
+            }
             if let Some(n) = abs.file_name().and_then(|s| s.to_str()) {
                 symlinks.push((n.to_string(), abs.clone()));
             }
@@ -821,9 +823,10 @@ fn audit_entries(
         if elf_cache.contains_key(&target) {
             by_name.insert(name, target);
         } else if let Some(tname) = target.file_name().and_then(|s| s.to_str())
-            && let Some(p) = by_name.get(tname).cloned() {
-                by_name.insert(name, p);
-            }
+            && let Some(p) = by_name.get(tname).cloned()
+        {
+            by_name.insert(name, p);
+        }
     }
 
     let desktop_targets = desktop_exec_targets(top_entries, desktop_base);
@@ -834,9 +837,11 @@ fn audit_entries(
             continue;
         }
         if let Some(info) = elf_cache.get(&resolved)
-            && info.is_exec && !roots.contains(&resolved) {
-                roots.push(resolved);
-            }
+            && info.is_exec
+            && !roots.contains(&resolved)
+        {
+            roots.push(resolved);
+        }
     }
     if roots.is_empty() {
         // Packages whose shell wrapper hides the real binary (e.g. soffice
@@ -849,9 +854,11 @@ fn audit_entries(
             }
             let resolved = fs::canonicalize(abs).unwrap_or_else(|_| abs.clone());
             if let Some(info) = elf_cache.get(&resolved)
-                && info.is_exec && !roots.contains(&resolved) {
-                    roots.push(resolved);
-                }
+                && info.is_exec
+                && !roots.contains(&resolved)
+            {
+                roots.push(resolved);
+            }
         }
     }
     if roots.is_empty() {
@@ -1001,9 +1008,10 @@ pub fn normalize_absolute_needed(dirs: &[PathBuf]) -> Result<usize> {
                 available.insert(name.to_string());
             }
             if let Ok(target) = fs::read_link(&abs)
-                && let Some(name) = target.file_name().and_then(|s| s.to_str()) {
-                    available.insert(name.to_string());
-                }
+                && let Some(name) = target.file_name().and_then(|s| s.to_str())
+            {
+                available.insert(name.to_string());
+            }
         }
     }
     let mut counter = 0u64;
@@ -1028,11 +1036,7 @@ pub fn normalize_absolute_needed(dirs: &[PathBuf]) -> Result<usize> {
                 continue;
             }
             counter += 1;
-            let tmp = abs.with_file_name(format!(
-                ".ion-elf-{}-{}",
-                std::process::id(),
-                counter
-            ));
+            let tmp = abs.with_file_name(format!(".ion-elf-{}-{}", std::process::id(), counter));
             fs::write(&tmp, &data)?;
             fs::set_permissions(&tmp, md.permissions())?;
             fs::rename(&tmp, &abs)?;
@@ -1123,11 +1127,7 @@ pub fn normalize_absolute_symlinks(dirs: &[PathBuf]) -> Result<usize> {
             }
             let new_target = relative_link_target(&rel, &target_rel);
             counter += 1;
-            let tmp = abs.with_file_name(format!(
-                ".ion-link-{}-{}",
-                std::process::id(),
-                counter
-            ));
+            let tmp = abs.with_file_name(format!(".ion-link-{}-{}", std::process::id(), counter));
             let _ = fs::remove_file(&tmp);
             std::os::unix::fs::symlink(&new_target, &tmp)?;
             fs::rename(&tmp, &abs)?;
@@ -1139,21 +1139,22 @@ pub fn normalize_absolute_symlinks(dirs: &[PathBuf]) -> Result<usize> {
 
 pub fn check_audit(report: &AuditReport, context: &str) -> Result<()> {
     if let Some(req) = &report.max_glibc
-        && elf::version_gt(req, &report.host_glibc) {
-            let from = report
-                .max_from
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default();
-            bail!(
-                "{}: requires GLIBC_{} but host glibc is {} ({}); update the base system first \
+        && elf::version_gt(req, &report.host_glibc)
+    {
+        let from = report
+            .max_from
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        bail!(
+            "{}: requires GLIBC_{} but host glibc is {} ({}); update the base system first \
                  (sudo pacman -Syu) or use an older build",
-                context,
-                req,
-                report.host_glibc,
-                from
-            );
-        }
+            context,
+            req,
+            report.host_glibc,
+            from
+        );
+    }
     if !report.missing_needed.is_empty() {
         let mut msg = String::new();
         for (p, n) in report.missing_needed.iter().take(8) {
@@ -1256,7 +1257,10 @@ fn wrapper_script(app: &str, pkg_id: &str, target: &Path, env: &EnvDirs) -> Stri
     }
     if let Some(tex) = &env.tex {
         let root = tex.to_string_lossy();
-        let cnf = format!("{}/etc/texmf/web2c:{}/usr/share/texmf-dist/web2c", root, root);
+        let cnf = format!(
+            "{}/etc/texmf/web2c:{}/usr/share/texmf-dist/web2c",
+            root, root
+        );
         let dist = format!("{}/usr/share/texmf-dist", root);
         let sysconf = format!("{}/etc/texmf", root);
         let sysvar = format!("{}/var/lib/texmf", root);
@@ -1397,11 +1401,13 @@ fn merge_tree(src: &Path, dest: &Path) -> Result<()> {
                 let link = fs::read_link(&p)?;
                 std::os::unix::fs::symlink(link, &target)?;
             }
-        } else if md.is_file() && fs::symlink_metadata(&target).is_err()
-            && fs::hard_link(&p, &target).is_err() {
-                fs::copy(&p, &target)?;
-                let _ = fs::set_permissions(&target, md.permissions());
-            }
+        } else if md.is_file()
+            && fs::symlink_metadata(&target).is_err()
+            && fs::hard_link(&p, &target).is_err()
+        {
+            fs::copy(&p, &target)?;
+            let _ = fs::set_permissions(&target, md.permissions());
+        }
     }
     Ok(())
 }
@@ -1535,9 +1541,9 @@ fn prepare_jdk_layout(
 /// the host root are included as well. Wrappers point TEXMFCNF, TEXMFDIST,
 /// TEXMFSYSCONFIG and TEXMFSYSVAR at the merged tree.
 fn prepare_tex_layout(app: &str, closure_dirs: &[PathBuf]) -> Result<Option<PathBuf>> {
-    let relevant = closure_dirs.iter().any(|r| {
-        r.join("usr/share/texmf-dist").is_dir() || r.join("etc/texmf").is_dir()
-    });
+    let relevant = closure_dirs
+        .iter()
+        .any(|r| r.join("usr/share/texmf-dist").is_dir() || r.join("etc/texmf").is_dir());
     if !relevant {
         return Ok(None);
     }
@@ -1602,14 +1608,13 @@ fn write_wrapper(
     let dir = paths::bin_dir();
     fs::create_dir_all(&dir)?;
     let wpath = dir.join(name);
-    if (wpath.exists() || wpath.symlink_metadata().is_ok())
-        && !is_ion_managed(&wpath) {
-            eprintln!(
-                "warning: not overwriting existing non-ion file {}",
-                wpath.display()
-            );
-            return Ok(None);
-        }
+    if (wpath.exists() || wpath.symlink_metadata().is_ok()) && !is_ion_managed(&wpath) {
+        eprintln!(
+            "warning: not overwriting existing non-ion file {}",
+            wpath.display()
+        );
+        return Ok(None);
+    }
     let script = wrapper_script(app, pkg_id, target, env);
     fs::write(&wpath, script)?;
     fs::set_permissions(&wpath, fs::Permissions::from_mode(0o755))?;
@@ -1957,42 +1962,43 @@ pub fn wire_app(
         }
     }
     if let Some(root) = &env.dotnet
-        && !wrapper_map.contains_key("dotnet") && root.join("dotnet").is_file()
-            && let Some(wp) = write_wrapper(
-                app_name,
-                top_pkg_id,
-                &root.join("dotnet"),
-                "dotnet",
-                &env,
-                &mut wrappers,
-            )? {
-                wrapper_map.insert("dotnet".to_string(), wp);
-            }
-    if expose_jdk_bins
-        && let Some(jh) = &env.java_home {
-            let bin = jh.join("bin");
-            if bin.is_dir() {
-                for (rel, abs) in walk_entries(&bin) {
-                    let Some(fname) = rel.file_name().and_then(|s| s.to_str()) else {
-                        continue;
-                    };
-                    if fname.starts_with('.') || wrapper_map.contains_key(fname) {
-                        continue;
-                    }
-                    if !fs::metadata(&abs)
-                        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                        .unwrap_or(false)
-                    {
-                        continue;
-                    }
-                    if let Some(wp) =
-                        write_wrapper(app_name, top_pkg_id, &abs, fname, &env, &mut wrappers)?
-                    {
-                        wrapper_map.insert(fname.to_string(), wp);
-                    }
+        && !wrapper_map.contains_key("dotnet")
+        && root.join("dotnet").is_file()
+        && let Some(wp) = write_wrapper(
+            app_name,
+            top_pkg_id,
+            &root.join("dotnet"),
+            "dotnet",
+            &env,
+            &mut wrappers,
+        )?
+    {
+        wrapper_map.insert("dotnet".to_string(), wp);
+    }
+    if expose_jdk_bins && let Some(jh) = &env.java_home {
+        let bin = jh.join("bin");
+        if bin.is_dir() {
+            for (rel, abs) in walk_entries(&bin) {
+                let Some(fname) = rel.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if fname.starts_with('.') || wrapper_map.contains_key(fname) {
+                    continue;
+                }
+                if !fs::metadata(&abs)
+                    .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                if let Some(wp) =
+                    write_wrapper(app_name, top_pkg_id, &abs, fname, &env, &mut wrappers)?
+                {
+                    wrapper_map.insert(fname.to_string(), wp);
                 }
             }
         }
+    }
     if env.tex.is_some() {
         for root in &closure_dirs {
             let id = root
@@ -2100,10 +2106,9 @@ pub fn remove_app_files(app: &InstalledApp) -> Result<()> {
     let mut removed_unit = false;
     for u in &app.units {
         let p = Path::new(u);
-        if p.exists() && is_ion_managed(p)
-            && fs::remove_file(p).is_ok() {
-                removed_unit = true;
-            }
+        if p.exists() && is_ion_managed(p) && fs::remove_file(p).is_ok() {
+            removed_unit = true;
+        }
     }
     if removed_unit {
         let _ = Command::new("systemctl")
@@ -2139,9 +2144,11 @@ pub fn purge_unused_packages(state: &State, candidate_ids: &[String]) -> Result<
             // collected below; only count copied/loose files here.
             for (_, abs) in walk_entries(&p) {
                 if let Ok(md) = fs::symlink_metadata(&abs)
-                    && md.is_file() && md.nlink() == 1 {
-                        freed += md.len();
-                    }
+                    && md.is_file()
+                    && md.nlink() == 1
+                {
+                    freed += md.len();
+                }
             }
             let _ = fs::remove_dir_all(&p);
         }
@@ -2249,9 +2256,11 @@ pub fn repair_store_integrity(state: &State) -> Result<RepairStats> {
     let mut loose: Vec<PathBuf> = Vec::new();
     for (_, abs) in walk_entries(&store) {
         if let Ok(md) = fs::symlink_metadata(&abs)
-            && md.is_file() && md.nlink() == 1 {
-                loose.push(abs);
-            }
+            && md.is_file()
+            && md.nlink() == 1
+        {
+            loose.push(abs);
+        }
     }
     for abs in loose {
         if ctx.relink_loose_file(&abs)? {
@@ -2270,9 +2279,10 @@ pub fn dir_size(p: &Path) -> u64 {
     let mut total = 0;
     for (_, abs) in walk_entries(p) {
         if let Ok(md) = fs::symlink_metadata(&abs)
-            && md.is_file() {
-                total += md.len();
-            }
+            && md.is_file()
+        {
+            total += md.len();
+        }
     }
     total
 }
@@ -2388,10 +2398,7 @@ mod tests {
 
     #[test]
     fn normalize_rewrites_absolute_needed_and_breaks_hardlink() {
-        let base = std::env::temp_dir().join(format!(
-            "ion-normalize-test-{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("ion-normalize-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let store = base.join("store");
         fs::create_dir_all(store.join("pkg/usr/bin")).unwrap();
@@ -2419,10 +2426,8 @@ mod tests {
 
     #[test]
     fn normalizes_internal_absolute_symlinks_only() {
-        let base = std::env::temp_dir().join(format!(
-            "ion-symlink-normalize-test-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("ion-symlink-normalize-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let pkg = base.join("pkg");
         fs::create_dir_all(pkg.join("usr/bin")).unwrap();
@@ -2452,10 +2457,7 @@ mod tests {
 
     #[test]
     fn add_file_from_path_reuses_objects_and_preserves_source() {
-        let base = std::env::temp_dir().join(format!(
-            "ion-addpath-test-{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("ion-addpath-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let objects = base.join("objects");
         let store = base.join("store");
@@ -2489,7 +2491,10 @@ mod tests {
             fs::metadata(&a).unwrap().ino(),
             fs::metadata(&b).unwrap().ino()
         );
-        assert_eq!(fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o640);
+        assert_eq!(
+            fs::metadata(&a).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
 
         let mut objs = Vec::new();
         for bucket in fs::read_dir(&objects).unwrap() {
@@ -2515,10 +2520,7 @@ mod tests {
 
     #[test]
     fn reflink_clone_is_independent_when_supported() {
-        let base = std::env::temp_dir().join(format!(
-            "ion-reflink-test-{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("ion-reflink-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
         let src = base.join("src");

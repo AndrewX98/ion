@@ -20,7 +20,7 @@ ion install <pkg>...   # (i) install package + closure into ~/.local/share/ion/s
 ion update <pkg>...    # (u) update ion-managed app(s) to the newest repo version
 ion update all         # (u all) update every app installed in the ion store
 ion delete <pkg>...    # (d) delete ion app and unreferenced store packages
-ion list               # (l) list apps installed in the ion store
+ion list               # (l) dashboard + apps installed in the ion store (footprint, cache, disk)
 ion check              # (c) check for pacman packages overlapping ion apps,
                        # including reverse-dependency blockers
 ion repair             # (r) clean temp/orphan store entries, relink loose files,

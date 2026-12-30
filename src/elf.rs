@@ -66,16 +66,21 @@ pub fn parse_elf(path: &Path) -> Option<ElfInfo> {
         let phoff = u64le(&hdr, 0x20)?;
         let phentsize = u16le(&hdr, 0x36)? as usize;
         let phnum = u16le(&hdr, 0x38)? as usize;
-        if phoff != 0 && phentsize >= 4 && phnum > 0 && phnum < 4096
-            && let Ok(ph) = read_at(&file, phoff, phnum.saturating_mul(phentsize)) {
-                for i in 0..phnum {
-                    if let Some(b) = ph.get(i * phentsize..)
-                        && u32le(b, 0) == Some(3) {
-                            is_exec = true;
-                            break;
-                        }
+        if phoff != 0
+            && phentsize >= 4
+            && phnum > 0
+            && phnum < 4096
+            && let Ok(ph) = read_at(&file, phoff, phnum.saturating_mul(phentsize))
+        {
+            for i in 0..phnum {
+                if let Some(b) = ph.get(i * phentsize..)
+                    && u32le(b, 0) == Some(3)
+                {
+                    is_exec = true;
+                    break;
                 }
             }
+        }
     }
     let mut info = ElfInfo {
         is_exec,
@@ -123,9 +128,10 @@ pub fn parse_elf(path: &Path) -> Option<ElfInfo> {
                     break;
                 }
                 if tag == 1
-                    && let Some(name) = cstr(&strtab, val as usize) {
-                        info.needed.push(name);
-                    }
+                    && let Some(name) = cstr(&strtab, val as usize)
+                {
+                    info.needed.push(name);
+                }
                 off += 16;
             }
         }
@@ -155,14 +161,14 @@ pub fn parse_elf(path: &Path) -> Option<ElfInfo> {
                 let vna_next = u32le(&data, aux + 12)? as usize;
                 if let Some(name) = cstr(&strtab, vna_name)
                     && let Some(ver) = name.strip_prefix("GLIBC_")
-                        && ver
-                            .chars()
-                            .next()
-                            .map(|c| c.is_ascii_digit())
-                            .unwrap_or(false)
-                        {
-                            info.glibc_versions.push(ver.to_string());
-                        }
+                    && ver
+                        .chars()
+                        .next()
+                        .map(|c| c.is_ascii_digit())
+                        .unwrap_or(false)
+                {
+                    info.glibc_versions.push(ver.to_string());
+                }
                 if vna_next == 0 {
                     break;
                 }
@@ -230,10 +236,18 @@ pub fn rewrite_absolute_needed(data: &mut [u8], available: &HashSet<String>) -> 
             return changed;
         }
         let b = &data[base..];
-        let Some(ty) = u32le(b, 4) else { return changed };
-        let Some(off) = u64le(b, 24) else { return changed };
-        let Some(size) = u64le(b, 32) else { return changed };
-        let Some(link) = u32le(b, 40) else { return changed };
+        let Some(ty) = u32le(b, 4) else {
+            return changed;
+        };
+        let Some(off) = u64le(b, 24) else {
+            return changed;
+        };
+        let Some(size) = u64le(b, 32) else {
+            return changed;
+        };
+        let Some(link) = u32le(b, 40) else {
+            return changed;
+        };
         sections.push((ty, off, size, link));
     }
     for &(ty, off, size, link) in &sections {
@@ -245,7 +259,11 @@ pub fn rewrite_absolute_needed(data: &mut [u8], available: &HashSet<String>) -> 
         };
         let dyn_start = off as usize;
         let dyn_len = size as usize;
-        if dyn_start.checked_add(dyn_len).map(|e| e > data.len()).unwrap_or(true) {
+        if dyn_start
+            .checked_add(dyn_len)
+            .map(|e| e > data.len())
+            .unwrap_or(true)
+        {
             continue;
         }
         let mut pos = 0usize;
@@ -269,20 +287,18 @@ pub fn rewrite_absolute_needed(data: &mut [u8], available: &HashSet<String>) -> 
                         .unwrap_or(data.len());
                     let name = String::from_utf8_lossy(&data[name_off..end]).into_owned();
                     if name.starts_with('/')
-                        && let Some(base) = Path::new(&name)
-                            .file_name()
-                            .and_then(|s| s.to_str())
+                        && let Some(base) = Path::new(&name).file_name().and_then(|s| s.to_str())
+                    {
+                        let bytes = base.as_bytes();
+                        if available.contains(base)
+                            && name_off + bytes.len() < data.len()
+                            && end - name_off >= bytes.len()
                         {
-                            let bytes = base.as_bytes();
-                            if available.contains(base)
-                                && name_off + bytes.len() < data.len()
-                                && end - name_off >= bytes.len()
-                            {
-                                data[name_off..name_off + bytes.len()].copy_from_slice(bytes);
-                                data[name_off + bytes.len()] = 0;
-                                changed.push(name);
-                            }
+                            data[name_off..name_off + bytes.len()].copy_from_slice(bytes);
+                            data[name_off + bytes.len()] = 0;
+                            changed.push(name);
                         }
+                    }
                 }
             }
             pos += 16;

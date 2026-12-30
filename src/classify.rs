@@ -188,9 +188,13 @@ fn scan_files(files: &[String], caps: &HashSet<String>) -> Scan {
             if let Ok(md) = fs::symlink_metadata(&p) {
                 if md.file_type().is_symlink() {
                     if let Ok(t) = fs::read_link(&p)
-                        && t.is_absolute() && !crate::paths::root_dir().join(t.to_string_lossy().trim_start_matches('/')).exists() {
-                            s.abs_symlink = true;
-                        }
+                        && t.is_absolute()
+                        && !crate::paths::root_dir()
+                            .join(t.to_string_lossy().trim_start_matches('/'))
+                            .exists()
+                    {
+                        s.abs_symlink = true;
+                    }
                 } else if md.is_file() {
                     let mode = md.permissions().mode();
                     if mode & 0o6000 != 0 {
@@ -332,12 +336,7 @@ fn is_toolchain(name: &str) -> bool {
     name.starts_with("android-")
         || matches!(
             name,
-            "mono"
-                | "emsdk"
-                | "rust-src"
-                | "rustup"
-                | "nvm"
-                | "gdb"
+            "mono" | "emsdk" | "rust-src" | "rustup" | "nvm" | "gdb"
         )
 }
 
@@ -351,18 +350,19 @@ fn is_dev_lib(name: &str) -> bool {
 fn explicit_packages() -> Vec<String> {
     if std::env::var_os("ION_PACMAN_LOCAL").is_none()
         && let Ok(out) = Command::new("pacman").arg("-Qqe").output()
-            && out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout);
-                let mut v: Vec<String> = s
-                    .lines()
-                    .map(|l| l.trim().to_string())
-                    .filter(|l| !l.is_empty())
-                    .collect();
-                if !v.is_empty() {
-                    v.sort();
-                    return v;
-                }
-            }
+        && out.status.success()
+    {
+        let s = String::from_utf8_lossy(&out.stdout);
+        let mut v: Vec<String> = s
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if !v.is_empty() {
+            v.sort();
+            return v;
+        }
+    }
     let mut v: Vec<String> = load_local_db()
         .map(|m| {
             m.into_iter()
@@ -485,10 +485,9 @@ fn analyze(
                 .files
                 .iter()
                 .any(|f| f.starts_with("usr/lib/jvm/") && f.ends_with("/bin/java"));
-            if is_jdk(name)
-                && has_jvm_bin {
-                    notes.retain(|n| n != "dangling absolute symlink(s)");
-                }
+            if is_jdk(name) && has_jvm_bin {
+                notes.retain(|n| n != "dangling absolute symlink(s)");
+            }
             if is_texlive(name) {
                 let mut r = vec![
                     "toolchain · TeX Live layout supported (merge packages into one app with migrate --into)"
@@ -522,12 +521,13 @@ fn analyze(
             Ok(report) => {
                 let mut issues: Vec<String> = Vec::new();
                 if let Some(req) = &report.max_glibc
-                    && elf::version_gt(req, &report.host_glibc) {
-                        issues.push(format!(
-                            "needs GLIBC_{} but host is {}",
-                            req, report.host_glibc
-                        ));
-                    }
+                    && elf::version_gt(req, &report.host_glibc)
+                {
+                    issues.push(format!(
+                        "needs GLIBC_{} but host is {}",
+                        req, report.host_glibc
+                    ));
+                }
                 if !report.missing_needed.is_empty() {
                     let mut missing: Vec<&str> = Vec::new();
                     for (_, soname) in &report.missing_needed {
@@ -535,7 +535,12 @@ fn analyze(
                             missing.push(soname.as_str());
                         }
                     }
-                    let shown = missing.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+                    let shown = missing
+                        .iter()
+                        .take(3)
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     let more = missing.len().saturating_sub(3);
                     let suffix = if more > 0 {
                         format!(" +{} more", more)
@@ -612,12 +617,14 @@ impl ReportCache {
         let path = paths::cache_dir().join("doctor-cache.json");
         if let Ok(txt) = fs::read_to_string(&path)
             && let Ok(d) = serde_json::from_str::<ReportDisk>(&txt)
-                && d.version == REPORT_CACHE_VERSION && d.host_fp == host_fp {
-                    return Self {
-                        disk: d,
-                        dirty: false,
-                    };
-                }
+            && d.version == REPORT_CACHE_VERSION
+            && d.host_fp == host_fp
+        {
+            return Self {
+                disk: d,
+                dirty: false,
+            };
+        }
         Self {
             disk: ReportDisk {
                 version: REPORT_CACHE_VERSION,
@@ -851,10 +858,7 @@ mod tests {
             "app".to_string(),
             pkg("app", "1", &["usr/bin/app"], &["lib"]),
         );
-        local.insert(
-            "lib".to_string(),
-            pkg("lib", "1", &["usr/lib/lib.so"], &[]),
-        );
+        local.insert("lib".to_string(), pkg("lib", "1", &["usr/lib/lib.so"], &[]));
         let providers = providers_map(&local);
         let mut required_by: HashMap<String, Vec<String>> = HashMap::new();
         required_by.insert("lib".to_string(), vec!["app".to_string()]);
@@ -882,10 +886,7 @@ mod tests {
 
         let mut rev_added = required_by.clone();
         rev_added.insert("app".to_string(), vec!["other".to_string()]);
-        assert_ne!(
-            base,
-            sig(&local, &rev_added, &explicit, "caps", "host")
-        );
+        assert_ne!(base, sig(&local, &rev_added, &explicit, "caps", "host"));
 
         let mut explicit_changed = explicit.clone();
         explicit_changed.insert("other".to_string());
@@ -900,7 +901,11 @@ mod tests {
         );
 
         let mut app_updated = local.clone();
-        app_updated.get_mut("app").unwrap().files.push("usr/share/x".into());
+        app_updated
+            .get_mut("app")
+            .unwrap()
+            .files
+            .push("usr/share/x".into());
         assert_ne!(
             base,
             sig(&app_updated, &required_by, &explicit, "caps", "host")

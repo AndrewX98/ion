@@ -110,9 +110,10 @@ pub fn parse_desc_fields(text: &str) -> HashMap<String, Vec<String>> {
             out.entry(key.clone()).or_default();
             cur = Some(key);
         } else if let Some(k) = &cur
-            && !trimmed.is_empty() {
-                out.get_mut(k).unwrap().push(trimmed.to_string());
-            }
+            && !trimmed.is_empty()
+        {
+            out.get_mut(k).unwrap().push(trimmed.to_string());
+        }
     }
     out
 }
@@ -355,12 +356,13 @@ fn fetch_db(
     }
     if let Ok(md) = std::fs::metadata(dest)
         && let Ok(mtime) = md.modified()
-            && let Ok(d) = mtime.duration_since(UNIX_EPOCH) {
-                let date = http_date(d.as_secs());
-                if !date.is_empty() {
-                    req = req.header("If-Modified-Since", &date);
-                }
-            }
+        && let Ok(d) = mtime.duration_since(UNIX_EPOCH)
+    {
+        let date = http_date(d.as_secs());
+        if !date.is_empty() {
+            req = req.header("If-Modified-Since", &date);
+        }
+    }
     let mut resp = req
         .call()
         .map_err(|e| anyhow!("sync download failed for {}: {}", url, e))?;
@@ -370,7 +372,11 @@ fn fetch_db(
         return Ok(FetchOutcome::NotModified);
     }
     if status != 200 {
-        return Err(anyhow!("sync download failed for {} (http {})", url, status));
+        return Err(anyhow!(
+            "sync download failed for {} (http {})",
+            url,
+            status
+        ));
     }
     let remote_etag = resp
         .headers()
@@ -397,13 +403,14 @@ fn fetch_db(
         .and_then(|s| s.parse::<u64>().ok());
     let mut prog = None;
     if let Some(l) = len
-        && l > 0 {
-            let mut p = ui::Progress::new(&format!("sync {}", repo), l);
-            if p.is_enabled() {
-                p.set(0);
-                prog = Some(p);
-            }
+        && l > 0
+    {
+        let mut p = ui::Progress::new(&format!("sync {}", repo), l);
+        if p.is_enabled() {
+            p.set(0);
+            prog = Some(p);
         }
+    }
     let mut file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
     let mut done = 0u64;
     let stream_res = {
@@ -929,19 +936,21 @@ impl PacmanConfig {
                                     continue;
                                 }
                                 if let Some(s) = l.strip_prefix("Server")
-                                    && let Some(v) = s.trim_start().strip_prefix('=') {
-                                        entry.push(v.trim().to_string());
-                                    }
+                                    && let Some(v) = s.trim_start().strip_prefix('=')
+                                {
+                                    entry.push(v.trim().to_string());
+                                }
                             }
                         }
                     }
                 } else if let Some(rest) = line.strip_prefix("Server")
-                    && let Some(v) = rest.trim_start().strip_prefix('=') {
-                        cfg.mirrors
-                            .entry(repo.clone())
-                            .or_default()
-                            .push(v.trim().to_string());
-                    }
+                    && let Some(v) = rest.trim_start().strip_prefix('=')
+                {
+                    cfg.mirrors
+                        .entry(repo.clone())
+                        .or_default()
+                        .push(v.trim().to_string());
+                }
             }
         }
         Ok(cfg)
@@ -995,16 +1004,15 @@ pub fn obtain_archive(
     on_bytes: &mut dyn FnMut(u64),
 ) -> Result<ArchiveOutcome> {
     let cache_file = cache_dir.join(&meta.filename);
-    if cache_file.exists()
-        && (meta.sha256.is_empty() || sha256_file(&cache_file)? == meta.sha256) {
-            on_bytes(meta.csize);
-            return Ok(ArchiveOutcome {
-                path: cache_file,
-                downloaded: false,
-                fetched_bytes: 0,
-                resumed_bytes: 0,
-            });
-        }
+    if cache_file.exists() && (meta.sha256.is_empty() || sha256_file(&cache_file)? == meta.sha256) {
+        on_bytes(meta.csize);
+        return Ok(ArchiveOutcome {
+            path: cache_file,
+            downloaded: false,
+            fetched_bytes: 0,
+            resumed_bytes: 0,
+        });
+    }
     let pac_cache = paths::pacman_cache_dir().join(&meta.filename);
     if pac_cache.exists() && (meta.sha256.is_empty() || sha256_file(&pac_cache)? == meta.sha256) {
         on_bytes(meta.csize);
@@ -1017,9 +1025,11 @@ pub fn obtain_archive(
     }
     let part = cache_dir.join(format!("{}.part", meta.filename));
     if let Ok(md) = std::fs::metadata(&part)
-        && meta.csize > 0 && md.len() > meta.csize {
-            let _ = std::fs::remove_file(&part);
-        }
+        && meta.csize > 0
+        && md.len() > meta.csize
+    {
+        let _ = std::fs::remove_file(&part);
+    }
     // A previously completed part file (interrupted before rename) can be adopted.
     if let Ok(md) = std::fs::metadata(&part) {
         let plen = md.len();
@@ -1084,7 +1094,10 @@ pub fn obtain_archive(
             file = File::create(&part)?;
         } else if status == 416 && offset > 0 {
             let _ = std::fs::remove_file(&part);
-            last_err = Some(anyhow!("range not satisfiable from {}; will retry fresh", url));
+            last_err = Some(anyhow!(
+                "range not satisfiable from {}; will retry fresh",
+                url
+            ));
             continue;
         } else {
             last_err = Some(anyhow!("download failed for {} (http {})", url, status));
@@ -1137,9 +1150,10 @@ pub fn vercmp(a: &str, b: &str) -> std::cmp::Ordering {
 
     fn split_epoch(v: &str) -> (u64, &str) {
         if let Some((epoch, rest)) = v.split_once(':')
-            && let Ok(n) = epoch.parse::<u64>() {
-                return (n, rest);
-            }
+            && let Ok(n) = epoch.parse::<u64>()
+        {
+            return (n, rest);
+        }
         (0, v)
     }
 
