@@ -80,7 +80,7 @@ enum Cmd {
     /// Install a package from pacman repositories or the AUR into the ion store
     #[command(name = "install", alias = "i")]
     Install {
-        /// Package name(s)
+        /// Package name(s), optionally prefixed with `aur/` to force the AUR
         #[arg(required = true)]
         packages: Vec<String>,
         /// Reinstall even if already managed by ion
@@ -728,10 +728,36 @@ impl InstallEnv {
     }
 }
 
+/// Parse an install argument. `aur/<pkg>` forces the AUR path and strips the
+/// prefix; any other token is used as written.
+fn parse_install_target(raw: &str) -> Result<(&str, bool)> {
+    let prefix_len = 4;
+    if raw.len() >= prefix_len
+        && raw
+            .get(..prefix_len)
+            .map(|p| p.eq_ignore_ascii_case("aur/"))
+            .unwrap_or(false)
+    {
+        let name = &raw[prefix_len..];
+        if name.is_empty() || name.contains('/') {
+            bail!("invalid AUR package name '{}'", raw);
+        }
+        return Ok((name, true));
+    }
+    if raw.contains('/') {
+        bail!(
+            "package '{}' has an unsupported prefix; use aur/<pkg> for the AUR or the plain package name",
+            raw
+        );
+    }
+    Ok((raw, false))
+}
+
 fn cmd_install(targets: &[String], reinstall: bool, force_aur: bool) -> Result<()> {
     let mut env = InstallEnv::load()?;
-    for name in targets {
-        install_one(&mut env, name, reinstall, force_aur)?;
+    for raw in targets {
+        let (name, target_aur) = parse_install_target(raw)?;
+        install_one(&mut env, name, reinstall, force_aur || target_aur)?;
     }
     Ok(())
 }
@@ -2564,4 +2590,18 @@ fn cmd_apply(classes: &[String], no_remove: bool, force: bool) -> Result<()> {
         );
     }
     copy_packages(&selected, no_remove, force, Some(&report_map), false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_install_target;
+
+    #[test]
+    fn parses_aur_install_prefix() {
+        assert_eq!(parse_install_target("aurox").unwrap(), ("aurox", false));
+        assert_eq!(parse_install_target("aur/aurox").unwrap(), ("aurox", true));
+        assert_eq!(parse_install_target("AUR/aurox").unwrap(), ("aurox", true));
+        assert!(parse_install_target("aur/").is_err());
+        assert!(parse_install_target("other/aurox").is_err());
+    }
 }
