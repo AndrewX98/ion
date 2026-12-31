@@ -120,7 +120,7 @@ enum Cmd {
         #[arg(default_value = "prune")]
         action: String,
     },
-    /// Migrate an installed pacman package into the ion store, then remove it from pacman
+    /// Copy an installed pacman or AUR package into the ion store; the pacman copy stays until you remove it
     #[command(name = "migrate", alias = "m")]
     Migrate {
         /// Installed pacman package name(s)
@@ -130,9 +130,6 @@ enum Cmd {
         /// creating new apps (e.g. optional plugins for an already-migrated app)
         #[arg(long, value_name = "APP")]
         into: Option<String>,
-        /// Copy only; do not run pacman -Rns
-        #[arg(long)]
-        no_remove: bool,
         /// Proceed even if preflight classifies the package as KEEP-PACMAN
         #[arg(long)]
         force: bool,
@@ -145,15 +142,12 @@ enum Cmd {
         /// Use `pacman` or `ion` to run a health check instead of the migration audit.
         packages: Vec<String>,
     },
-    /// Migrate all installed packages matching a doctor verdict class
+    /// Copy all installed packages matching a doctor verdict class into ion
     #[command(name = "apply", alias = "a")]
     Apply {
         /// Verdict class(es): safe, caution, toolchain, library, keep or all
         #[arg(required = true, value_name = "CLASS")]
         classes: Vec<String>,
-        /// Copy only; do not run pacman -Rns
-        #[arg(long)]
-        no_remove: bool,
         /// Include hard-blocked KEEP-PACMAN packages
         #[arg(long)]
         force: bool,
@@ -217,7 +211,7 @@ fn print_help() {
         (
             "migrate",
             Some("m"),
-            "Migrate an installed pacman package into the ion store, then remove it from pacman",
+            "Copy an installed pacman or AUR package into the ion store (pacman copy stays until you remove it)",
         ),
         (
             "doctor",
@@ -227,7 +221,7 @@ fn print_help() {
         (
             "apply",
             Some("a"),
-            "Migrate all installed packages matching a doctor verdict class",
+            "Copy all installed packages matching a doctor verdict class into ion",
         ),
         (
             "help",
@@ -325,15 +319,10 @@ fn main() {
         Cmd::Migrate {
             packages,
             into,
-            no_remove,
             force,
-        } => cmd_copy(&packages, into.as_deref(), no_remove, force),
+        } => cmd_copy(&packages, into.as_deref(), force),
         Cmd::Doctor { packages } => cmd_doctor(&packages),
-        Cmd::Apply {
-            classes,
-            no_remove,
-            force,
-        } => cmd_apply(&classes, no_remove, force),
+        Cmd::Apply { classes, force } => cmd_apply(&classes, force),
     };
     if let Err(e) = res {
         eprintln!(
@@ -2171,17 +2160,17 @@ fn cmd_delete(targets: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn cmd_copy(targets: &[String], into: Option<&str>, no_remove: bool, force: bool) -> Result<()> {
+fn cmd_copy(targets: &[String], into: Option<&str>, force: bool) -> Result<()> {
     match into {
-        Some(app) => copy_into_app(app, targets, no_remove),
-        None => copy_packages(targets, no_remove, force, None, true),
+        Some(app) => copy_into_app(app, targets),
+        None => copy_packages(targets, force, None, true),
     }
 }
 
 /// Add installed pacman package(s) to an existing ion app's closure, re-audit
-/// the combined closure, re-wire the app, and optionally remove the packages
-/// from pacman. Used for optional plugins/codecs that are not closure deps.
-fn copy_into_app(into: &str, targets: &[String], no_remove: bool) -> Result<()> {
+/// the combined closure, and re-wire the app. The pacman copies stay until
+/// you remove them. Used for optional plugins/codecs that are not closure deps.
+fn copy_into_app(into: &str, targets: &[String]) -> Result<()> {
     paths::ensure_dirs()?;
     let mut state = store::load_state()?;
     let Some(existing) = state.installed.get(into).cloned() else {
@@ -2293,51 +2282,27 @@ fn copy_into_app(into: &str, targets: &[String], no_remove: bool) -> Result<()> 
         ui::accent(&existing.version),
         ui::muted(parts.join(" · "))
     );
-    remove_or_report_pacman(&to_remove, no_remove);
+    report_pacman_removal(&to_remove);
     Ok(())
 }
 
-fn remove_or_report_pacman(to_remove: &[String], no_remove: bool) {
+fn report_pacman_removal(to_remove: &[String]) {
     if to_remove.is_empty() {
         return;
     }
-    if no_remove {
-        println!(
-            "  {} {}  {}",
-            ui::tag("warn", ui::C_WARN),
-            ui::bold("left in pacman"),
-            ui::muted(format!("sudo pacman -Rns {}", to_remove.join(" ")))
-        );
-    } else {
-        match store::remove_pacman_packages(to_remove) {
-            Ok(()) => println!(
-                "  {} {} {}",
-                ui::tag("ok", ui::C_OK),
-                ui::bold("removed from pacman"),
-                ui::muted(to_remove.join(", "))
-            ),
-            Err(e) => {
-                println!(
-                    "  {} {}  {}",
-                    ui::tag("warn", ui::C_WARN),
-                    ui::warn("pacman removal failed"),
-                    ui::muted(format!("{:#}", e))
-                );
-                if Path::new("/var/lib/pacman/db.lck").exists() {
-                    println!(
-                        "  {} {}",
-                        ui::muted("note:"),
-                        ui::muted("stale /var/lib/pacman/db.lck -> sudo rm /var/lib/pacman/db.lck")
-                    );
-                }
-            }
-        }
-    }
+    println!(
+        "  {} {}  {}",
+        ui::tag("note", ui::C_MUTED),
+        ui::bold("pacman copy kept"),
+        ui::muted(format!(
+            "verify the app, then remove: sudo pacman -Rns {}",
+            to_remove.join(" ")
+        ))
+    );
 }
 
 fn copy_packages(
     targets: &[String],
-    no_remove: bool,
     force: bool,
     reports: Option<&HashMap<String, classify::PkgReport>>,
     titles: bool,
@@ -2491,7 +2456,7 @@ fn copy_packages(
         to_remove.push(name.clone());
     }
 
-    remove_or_report_pacman(&to_remove, no_remove);
+    report_pacman_removal(&to_remove);
     if !blocked.is_empty() {
         bail!(
             "refused {} package(s) without --force: {}",
@@ -2509,7 +2474,7 @@ fn copy_packages(
     Ok(())
 }
 
-fn cmd_apply(classes: &[String], no_remove: bool, force: bool) -> Result<()> {
+fn cmd_apply(classes: &[String], force: bool) -> Result<()> {
     let mut wanted: Vec<classify::Verdict> = Vec::new();
     let mut all = false;
     for class in classes {
@@ -2595,7 +2560,7 @@ fn cmd_apply(classes: &[String], no_remove: bool, force: bool) -> Result<()> {
             ))
         );
     }
-    copy_packages(&selected, no_remove, force, Some(&report_map), false)
+    copy_packages(&selected, force, Some(&report_map), false)
 }
 
 #[cfg(test)]

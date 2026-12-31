@@ -27,14 +27,12 @@ ion check                             # (c) check pacman packages overlapping io
 ion repair                            # (r) clean temporary and orphan store entries, relink files, rewire apps
 ion cache prune                       # (k) delete downloaded archives, partials, and AUR build cache
 ion migrate <pkg>...                  # (m) copy an installed pacman package and closure into ion
-ion migrate --no-remove <pkg>...      # copy only, leave the pacman package installed
 ion migrate --into <app> <pkg>...     # add packages to an existing app's closure
 ion doctor                            # (h) audit installed packages and suggest migration classes
 ion doctor pacman                     # health check for the host pacman install
 ion doctor ion                        # health check for ion itself
-ion apply safe                        # (a) migrate every installed package doctor rates safe to try
+ion apply safe                        # (a) copy every installed package doctor rates safe to try
 ion apply caution                     # or caution, toolchain, library, keep, or all
-ion apply safe --no-remove            # copy without running pacman -Rns
 ```
 
 Alias map: `search`/`s`, `sync`/`y`, `install`/`i`, `update`/`u`,
@@ -46,14 +44,15 @@ halves of the system. `ion doctor` with no arguments or with package names runs
 the migration audit. Both health checks print `ok`, `warn`, and `fail` lines
 with the next command to run beside anything that needs attention.
 
-Before migrating, run `ion doctor`. `ion migrate` runs the same preflight and
-refuses packages that are base or system owned, have system integration such as
-systemd system units, udev, D Bus system services, polkit, or kernel modules, or
-are required by a base or non explicit package unless `--force` is given. For
-anything marked `SAFE-TO-TRY`, use this order:
+Before migrating, run `ion doctor`. `ion migrate` and `ion apply` run the same
+preflight and refuse packages that are base or system owned, have system
+integration such as systemd system units, udev, D Bus system services, polkit,
+or kernel modules, or are required by a base or non explicit package unless
+`--force` is given. Migration only copies into ion; the pacman packages stay
+installed so you can verify the wrappers before removing them:
 
 ```sh
-ion migrate --no-remove <pkg>   # copy and wire, pacman package still present
+ion migrate <pkg>               # copy and wire, pacman package still present
 <run the wrapper or desktop app and verify it works>
 sudo pacman -Rns <pkg>          # remove the pacman package once verified
 ```

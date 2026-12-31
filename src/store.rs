@@ -2307,41 +2307,6 @@ pub fn print_audit_summary(report: &AuditReport) {
     );
 }
 
-pub fn remove_pacman_packages(names: &[String]) -> Result<()> {
-    let uid = Command::new("id")
-        .arg("-u")
-        .output()
-        .ok()
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .trim()
-                .parse::<u32>()
-                .ok()
-        })
-        .unwrap_or(1);
-    let mut cmd = if uid == 0 {
-        Command::new("pacman")
-    } else {
-        let mut c = Command::new("sudo");
-        c.arg("pacman");
-        c
-    };
-    cmd.arg("-Rns").arg("--noconfirm").arg("--");
-    for n in names {
-        cmd.arg(n);
-    }
-    let status = cmd
-        .status()
-        .with_context(|| "running pacman removal (is sudo available?)")?;
-    if !status.success() {
-        bail!(
-            "pacman removal failed; run manually: sudo pacman -Rns {}",
-            names.join(" ")
-        );
-    }
-    Ok(())
-}
-
 pub fn store_package_ids() -> Vec<String> {
     let mut ids = Vec::new();
     if let Ok(rd) = fs::read_dir(paths::store_dir()) {

@@ -39,7 +39,7 @@ fn search_reads_fake_sync_and_local_dbs() {
 fn migrate_list_and_delete_with_fake_root() {
     let env = TestEnv::new("migrate");
     add_demo_app(&env);
-    env.run_ok(&["migrate", "--no-remove", "fakeapp"]);
+    env.run_ok(&["migrate", "fakeapp"]);
 
     let state = env.state();
     let pkgs: Vec<String> = state["installed"]["fakeapp"]["packages"]
@@ -94,14 +94,8 @@ fn migrate_into_extends_existing_app_closure() {
     env.write_root_file("usr/bin/widget", b"#!/bin/sh\necho widget\n", 0o755);
     env.write_root_file("usr/lib/widget/plugin.so", b"plugin", 0o644);
 
-    env.run_ok(&["migrate", "--no-remove", "--force", "widget"]);
-    env.run_ok(&[
-        "migrate",
-        "--no-remove",
-        "--into",
-        "widget",
-        "widget-plugin",
-    ]);
+    env.run_ok(&["migrate", "--force", "widget"]);
+    env.run_ok(&["migrate", "--into", "widget", "widget-plugin"]);
 
     let state = env.state();
     let pkgs: Vec<String> = state["installed"]["widget"]["packages"]
@@ -128,7 +122,7 @@ fn check_reports_blockers_and_skips_unsafe_remove_hint() {
     env.add_local_pkg("gadget-user", "1.0-1", &["gadget-extra"], &[], &[]);
     env.write_root_file("usr/bin/gadget", b"#!/bin/sh\ntrue\n", 0o755);
 
-    env.run_ok(&["migrate", "--no-remove", "--force", "gadget"]);
+    env.run_ok(&["migrate", "--force", "gadget"]);
     let out = env.stdout(&["check"]);
     assert!(out.contains("duplicates: gadget"), "{}", out);
     assert!(out.contains("related: gadget-extra"), "{}", out);
@@ -148,7 +142,7 @@ fn check_suggests_pacman_remove_when_unblocked() {
     env.add_local_pkg("gadget-extra", "1.0-1", &["gadget"], &[], &[]);
     env.write_root_file("usr/bin/gadget", b"#!/bin/sh\ntrue\n", 0o755);
 
-    env.run_ok(&["migrate", "--no-remove", "--force", "gadget"]);
+    env.run_ok(&["migrate", "--force", "gadget"]);
     let out = env.stdout(&["check"]);
     assert!(
         out.contains("remove: sudo pacman -Rns gadget gadget-extra"),
@@ -162,7 +156,7 @@ fn check_suggests_pacman_remove_when_unblocked() {
 fn repair_fixes_temps_orphans_loose_files_and_wrappers() {
     let env = TestEnv::new("repair");
     add_demo_app(&env);
-    env.run_ok(&["migrate", "--no-remove", "fakeapp"]);
+    env.run_ok(&["migrate", "fakeapp"]);
     let store_bin = env.store_dir().join("fakeapp-1.0-1/usr/bin/fakeapp");
     let ino_before = fs::metadata(&store_bin).unwrap().ino();
     assert!(fs::metadata(&store_bin).unwrap().nlink() >= 2);
@@ -245,7 +239,7 @@ fn jdk_layout_exports_java_home_and_wraps_jvm_bins() {
         b"#!/bin/sh\necho javac\n",
         0o755,
     );
-    env.run_ok(&["migrate", "--no-remove", "jdk17-openjdk"]);
+    env.run_ok(&["migrate", "jdk17-openjdk"]);
 
     let java = env.bin.join("java");
     let javac = env.bin.join("javac");
@@ -310,14 +304,8 @@ fn texlive_layout_merges_texmf_trees_and_exports_env() {
         0o644,
     );
 
-    env.run_ok(&["migrate", "--no-remove", "texlive-basic"]);
-    env.run_ok(&[
-        "migrate",
-        "--no-remove",
-        "--into",
-        "texlive-basic",
-        "texlive-extra",
-    ]);
+    env.run_ok(&["migrate", "texlive-basic"]);
+    env.run_ok(&["migrate", "--into", "texlive-basic", "texlive-extra"]);
 
     let merged = env
         .ion_home
