@@ -2,6 +2,7 @@
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,8 @@ pub struct SyncPkg {
     pub filename: String,
     pub depends: Vec<String>,
     pub provides: Vec<String>,
+    pub sha256: String,
+    pub csize: u64,
 }
 
 /// Hermetic test environment: temp ION_* paths, fake pacman local/sync
@@ -225,6 +228,39 @@ impl TestEnv {
             filename,
             depends: depends.iter().map(|s| s.to_string()).collect(),
             provides: provides.iter().map(|s| s.to_string()).collect(),
+            sha256: "0".repeat(64),
+            csize: 1234,
+        });
+        self.write_sync_db(repo);
+    }
+
+    /// Add a sync package whose archive is already present in the fake pacman
+    /// cache, with a matching SHA256 in the sync database.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_sync_pkg_archive(
+        &mut self,
+        repo: &str,
+        name: &str,
+        version: &str,
+        desc: &str,
+        depends: &[&str],
+        provides: &[&str],
+        archive: &[u8],
+    ) {
+        let filename = format!("{}-{}-x86_64.pkg.tar.zst", name, version);
+        fs::create_dir_all(&self.pacman_cache).unwrap();
+        fs::write(self.pacman_cache.join(&filename), archive).unwrap();
+        let hash = hex::encode(Sha256::digest(archive));
+        let entry = self.sync_pkgs.entry(repo.to_string()).or_default();
+        entry.push(SyncPkg {
+            name: name.to_string(),
+            version: version.to_string(),
+            desc: desc.to_string(),
+            filename,
+            depends: depends.iter().map(|s| s.to_string()).collect(),
+            provides: provides.iter().map(|s| s.to_string()).collect(),
+            sha256: hash,
+            csize: archive.len() as u64,
         });
         self.write_sync_db(repo);
     }
@@ -242,11 +278,8 @@ impl TestEnv {
             field("VERSION", &p.version);
             field("DESC", &p.desc);
             field("FILENAME", &p.filename);
-            field("CSIZE", "1234");
-            field(
-                "SHA256SUM",
-                "0000000000000000000000000000000000000000000000000000000000000000",
-            );
+            field("CSIZE", &p.csize.to_string());
+            field("SHA256SUM", &p.sha256);
             if !p.depends.is_empty() {
                 field("DEPENDS", &p.depends.join("\n"));
             }

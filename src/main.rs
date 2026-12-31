@@ -1,3 +1,4 @@
+mod aur;
 mod classify;
 mod doctor;
 mod elf;
@@ -10,7 +11,7 @@ use anyhow::{Result, anyhow, bail};
 use clap::builder::styling::{Color, RgbColor, Style, Styles};
 use clap::{Parser, Subcommand};
 use pacman::{PacmanConfig, SyncDb, describe_size};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -76,7 +77,7 @@ enum Cmd {
     /// Refresh pacman repository metadata into ion's cache (conditional: no download if unchanged)
     #[command(name = "sync", alias = "y")]
     Sync,
-    /// Install a package from pacman repositories into the ion store
+    /// Install a package from pacman repositories or the AUR into the ion store
     #[command(name = "install", alias = "i")]
     Install {
         /// Package name(s)
@@ -85,6 +86,9 @@ enum Cmd {
         /// Reinstall even if already managed by ion
         #[arg(long)]
         reinstall: bool,
+        /// Build from the AUR even if the name exists in pacman repositories
+        #[arg(long)]
+        aur: bool,
     },
     /// Update ion-managed app(s) to the newest versions in the pacman repositories
     #[command(name = "update", alias = "u")]
@@ -182,7 +186,7 @@ fn print_help() {
         (
             "install",
             Some("i"),
-            "Install a package from pacman repositories into the ion store",
+            "Install a package from pacman repositories or the AUR into the ion store",
         ),
         (
             "update",
@@ -306,7 +310,8 @@ fn main() {
         Cmd::Install {
             packages,
             reinstall,
-        } => cmd_install(&packages, reinstall),
+            aur,
+        } => cmd_install(&packages, reinstall, aur),
         Cmd::Update { packages } => cmd_update(&packages),
         Cmd::Delete { packages } => cmd_delete(&packages),
         Cmd::List => cmd_list(),
@@ -420,6 +425,41 @@ fn cmd_search(query: &str, limit: usize) -> Result<()> {
     let state = store::load_state().unwrap_or_default();
     let stored = store::store_package_ids();
     let db = SyncDb::load()?;
+    let (mut aur_hits, aur_err) = match aur::Client::from_env().search(query) {
+        Ok(v) => (v, None),
+        Err(e) => (Vec::new(), Some(format!("{:#}", e))),
+    };
+    let aur_score = |p: &aur::AurPkg| -> u8 {
+        let name_l = p.name.to_lowercase();
+        let desc_l = p.desc.to_lowercase();
+        if name_l == q {
+            0
+        } else if name_l.starts_with(&q) {
+            1
+        } else if name_l.contains(&q) {
+            2
+        } else if p
+            .provides
+            .iter()
+            .any(|x| pacman::dep_name(x).to_lowercase().contains(&q))
+        {
+            3
+        } else if desc_l.contains(&q) {
+            4
+        } else {
+            5
+        }
+    };
+    aur_hits.sort_by(|a, b| {
+        aur_score(a)
+            .cmp(&aur_score(b))
+            .then_with(|| {
+                b.popularity
+                    .partial_cmp(&a.popularity)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| a.name.cmp(&b.name))
+    });
 
     let mut hits: Vec<(u8, &pacman::PkgMeta)> = Vec::new();
     for m in db.by_name.values() {
@@ -453,7 +493,7 @@ fn cmd_search(query: &str, limit: usize) -> Result<()> {
         .collect();
     store_hits.sort();
 
-    let total = store_hits.len() + hits.len();
+    let total = store_hits.len() + hits.len() + aur_hits.len();
     if total == 0 {
         println!(
             "  {} {} {}",
@@ -461,6 +501,13 @@ fn cmd_search(query: &str, limit: usize) -> Result<()> {
             ui::bold("no matches"),
             ui::muted(format!("for \"{}\"", query))
         );
+        if let Some(e) = &aur_err {
+            println!(
+                "  {} {}",
+                ui::tag("warn", ui::C_WARN),
+                ui::muted(format!("AUR search failed: {}", e))
+            );
+        }
         return Ok(());
     }
     title_cmd(
@@ -534,7 +581,37 @@ fn cmd_search(query: &str, limit: usize) -> Result<()> {
             Cell::new(&m.desc).muted(),
         ]);
     }
+    for a in aur_hits.iter().take(limit) {
+        let state_cell = if state.installed.contains_key(&a.name) {
+            Cell::new("ion").tone(Tone::Accent2).bold()
+        } else if local.contains_key(&a.name) {
+            Cell::new("system").tone(Tone::Success).bold()
+        } else {
+            Cell::new("")
+        };
+        let desc = if a.out_of_date.is_some() {
+            format!("{} (out of date)", a.desc)
+        } else {
+            a.desc.clone()
+        };
+        table.push(vec![
+            Cell::new(format!("aur/{}", a.name))
+                .tone(Tone::Accent)
+                .bold(),
+            Cell::new(&a.version).muted(),
+            Cell::new("—").muted(),
+            state_cell,
+            Cell::new(desc).muted(),
+        ]);
+    }
     table.print(2);
+    if let Some(e) = &aur_err {
+        println!(
+            "  {} {}",
+            ui::tag("warn", ui::C_WARN),
+            ui::muted(format!("AUR search failed: {}", e))
+        );
+    }
     Ok(())
 }
 
@@ -651,47 +728,30 @@ impl InstallEnv {
     }
 }
 
-fn cmd_install(targets: &[String], reinstall: bool) -> Result<()> {
+fn cmd_install(targets: &[String], reinstall: bool, force_aur: bool) -> Result<()> {
     let mut env = InstallEnv::load()?;
     for name in targets {
-        install_one(&mut env, name, reinstall)?;
+        install_one(&mut env, name, reinstall, force_aur)?;
     }
     Ok(())
 }
 
-fn install_one(env: &mut InstallEnv, name: &str, reinstall: bool) -> Result<()> {
+#[derive(Default)]
+struct MaterializeOutcome {
+    newly_added: Vec<String>,
+    downloaded_pkgs: usize,
+    downloaded_bytes: u64,
+    download_elapsed: Duration,
+}
+
+/// Download and extract every package in `plan` that is not already in the
+/// store. Packages already present are reused silently.
+#[allow(clippy::type_complexity)]
+fn materialize_plan(
+    env: &mut InstallEnv,
+    plan: &[(pacman::PkgMeta, String)],
+) -> Result<MaterializeOutcome> {
     let store_dir = paths::store_dir();
-    if let Some(existing) = env.state.installed.get(name)
-        && !reinstall
-    {
-        println!(
-            "  {} {} {}  {}",
-            ui::tag("ok", ui::C_OK),
-            ui::bold(name),
-            ui::muted(&existing.version),
-            ui::muted("already installed")
-        );
-        return Ok(());
-    }
-    let closure = env.db.resolve_closure(name)?;
-    title_cmd(name, "", &plural(closure.len(), "package"));
-
-    // Plan: reuse any stored package (same or older version) instead of downloading.
-    // An explicit --reinstall fetches the exact repo version of the root package,
-    // so a refreshed sync DB can actually pull a new release; deps still reuse.
-    let mut plan: Vec<(pacman::PkgMeta, String)> = Vec::new();
-    for (i, m) in closure.iter().enumerate() {
-        let id = if i == 0 && reinstall {
-            m.id()
-        } else if let Some((id, _ver)) = pacman::find_stored_package(&m.name, &m.version) {
-            id
-        } else {
-            m.id()
-        };
-        plan.push((m.clone(), id));
-    }
-
-    // Collect packages that need an archive; stored ones are reused silently.
     let mut pending: Vec<(usize, pacman::PkgMeta)> = Vec::new();
     for (idx, (m, id)) in plan.iter().enumerate() {
         if !store_dir.join(id).is_dir() {
@@ -700,11 +760,7 @@ fn install_one(env: &mut InstallEnv, name: &str, reinstall: bool) -> Result<()> 
     }
 
     let mut archives: HashMap<usize, pacman::ArchiveOutcome> = HashMap::new();
-    let mut downloaded_bytes = 0u64;
-    let mut downloaded_pkgs = 0usize;
-    let mut download_elapsed = Duration::ZERO;
-    let mut newly_added: Vec<String> = Vec::new();
-
+    let mut seen_outcome = MaterializeOutcome::default();
     if !pending.is_empty() {
         let total: u64 = pending.iter().map(|(_, m)| m.csize).sum();
         let cache_dir = paths::cache_dir();
@@ -786,7 +842,7 @@ fn install_one(env: &mut InstallEnv, name: &str, reinstall: bool) -> Result<()> 
         for h in handles {
             let _ = h.join();
         }
-        download_elapsed = start.elapsed();
+        seen_outcome.download_elapsed = start.elapsed();
         if let Some(e) = first_err {
             if let Some(p) = prog.as_mut() {
                 p.clear();
@@ -805,7 +861,6 @@ fn install_one(env: &mut InstallEnv, name: &str, reinstall: bool) -> Result<()> 
         }
     }
 
-    // Print per-package outcome and extract archives sequentially.
     let extract_res = (|| -> Result<()> {
         for (idx, m) in &pending {
             let out = archives
@@ -813,8 +868,8 @@ fn install_one(env: &mut InstallEnv, name: &str, reinstall: bool) -> Result<()> 
                 .ok_or_else(|| anyhow!("missing download for {}", m.name))?;
             let (_, id) = &plan[*idx];
             if out.downloaded {
-                downloaded_bytes += out.fetched_bytes;
-                downloaded_pkgs += 1;
+                seen_outcome.downloaded_bytes += out.fetched_bytes;
+                seen_outcome.downloaded_pkgs += 1;
                 if out.resumed_bytes > 0 {
                     println!(
                         "  {} {} {}  {}",
@@ -845,18 +900,63 @@ fn install_one(env: &mut InstallEnv, name: &str, reinstall: bool) -> Result<()> 
                 );
             }
             if env.ctx.extract_archive(&out.path, id)? {
-                newly_added.push(id.clone());
+                seen_outcome.newly_added.push(id.clone());
             }
         }
         Ok(())
     })();
     if let Err(e) = extract_res {
-        for id in &newly_added {
+        for id in &seen_outcome.newly_added {
             let _ = std::fs::remove_dir_all(store_dir.join(id));
         }
         let _ = env.ctx.gc_objects();
         return Err(e);
     }
+    Ok(seen_outcome)
+}
+
+fn install_one(env: &mut InstallEnv, name: &str, reinstall: bool, force_aur: bool) -> Result<()> {
+    let store_dir = paths::store_dir();
+    if let Some(existing) = env.state.installed.get(name)
+        && !reinstall
+    {
+        println!(
+            "  {} {} {}  {}",
+            ui::tag("ok", ui::C_OK),
+            ui::bold(name),
+            ui::muted(&existing.version),
+            ui::muted("already installed")
+        );
+        return Ok(());
+    }
+    let use_aur = force_aur
+        || match env.state.installed.get(name) {
+            Some(app) => app.source == "aur",
+            None => env.db.find_by_name(name).is_none(),
+        };
+    if use_aur {
+        return install_aur_one(env, name);
+    }
+    let closure = env.db.resolve_closure(name)?;
+    title_cmd(name, "", &plural(closure.len(), "package"));
+
+    // Plan: reuse any stored package (same or older version) instead of downloading.
+    // An explicit --reinstall fetches the exact repo version of the root package,
+    // so a refreshed sync DB can actually pull a new release; deps still reuse.
+    let mut plan: Vec<(pacman::PkgMeta, String)> = Vec::new();
+    for (i, m) in closure.iter().enumerate() {
+        let id = if i == 0 && reinstall {
+            m.id()
+        } else if let Some((id, _ver)) = pacman::find_stored_package(&m.name, &m.version) {
+            id
+        } else {
+            m.id()
+        };
+        plan.push((m.clone(), id));
+    }
+
+    let outcome = materialize_plan(env, &plan)?;
+    let newly_added = outcome.newly_added;
 
     let dirs: Vec<std::path::PathBuf> = plan.iter().map(|(_, id)| store_dir.join(id)).collect();
     let audit_res = (|| -> Result<()> {
@@ -890,12 +990,12 @@ fn install_one(env: &mut InstallEnv, name: &str, reinstall: bool) -> Result<()> 
         let _ = store::purge_unused_packages(&env.state, &prev.packages)?;
     }
     let mut parts = vec![plural(closure_ids.len(), "pkg")];
-    if downloaded_pkgs > 0 {
-        parts.push(format!("{} fetched", downloaded_pkgs));
+    if outcome.downloaded_pkgs > 0 {
+        parts.push(format!("{} fetched", outcome.downloaded_pkgs));
     }
-    parts.push(format!("{} net", describe_size(downloaded_bytes)));
-    if downloaded_bytes > 0 && !download_elapsed.is_zero() {
-        let avg = downloaded_bytes as f64 / download_elapsed.as_secs_f64();
+    parts.push(format!("{} net", describe_size(outcome.downloaded_bytes)));
+    if outcome.downloaded_bytes > 0 && !outcome.download_elapsed.is_zero() {
+        let avg = outcome.downloaded_bytes as f64 / outcome.download_elapsed.as_secs_f64();
         parts.push(format!("{}/s avg", describe_size(avg as u64)));
     }
     println!(
@@ -903,6 +1003,518 @@ fn install_one(env: &mut InstallEnv, name: &str, reinstall: bool) -> Result<()> 
         ui::tag("ok", ui::C_OK),
         ui::bold(name),
         ui::accent(&version),
+        ui::muted(parts.join(" · "))
+    );
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+enum ResolvedDep {
+    Repo(String),
+    Aur(String),
+    Host,
+}
+
+fn host_satisfies(local: &HashMap<String, pacman::LocalPkg>, name: &str) -> bool {
+    if local.contains_key(name) {
+        return true;
+    }
+    local
+        .values()
+        .any(|p| p.provides.iter().any(|pr| pacman::dep_name(pr) == name))
+}
+
+struct DepResolver<'a> {
+    db: &'a SyncDb,
+    local: &'a HashMap<String, pacman::LocalPkg>,
+    nodes: &'a BTreeMap<String, aur::AurPkg>,
+    provides: &'a HashMap<String, String>,
+    queried: &'a HashSet<String>,
+}
+
+impl DepResolver<'_> {
+    fn resolve(&self, name: &str, is_make: bool) -> Option<ResolvedDep> {
+        if pacman::is_host_pkg(name) {
+            return Some(ResolvedDep::Host);
+        }
+        if is_make && host_satisfies(self.local, name) {
+            return Some(ResolvedDep::Host);
+        }
+        if let Some(prov) = self.db.find_provider(name) {
+            if pacman::is_host_pkg(&prov.name) {
+                return Some(ResolvedDep::Host);
+            }
+            return Some(ResolvedDep::Repo(prov.name.clone()));
+        }
+        if self.nodes.contains_key(name) {
+            return Some(ResolvedDep::Aur(name.to_string()));
+        }
+        if let Some(real) = self.provides.get(name) {
+            return Some(ResolvedDep::Aur(real.clone()));
+        }
+        if !is_make && self.queried.contains(name) && host_satisfies(self.local, name) {
+            return Some(ResolvedDep::Host);
+        }
+        None
+    }
+}
+
+struct AurGraph {
+    nodes: BTreeMap<String, aur::AurPkg>,
+    runtime_edges: HashMap<String, Vec<ResolvedDep>>,
+    make_edges: HashMap<String, Vec<ResolvedDep>>,
+}
+
+fn add_aur_node(
+    nodes: &mut BTreeMap<String, aur::AurPkg>,
+    provides: &mut HashMap<String, String>,
+    pkg: aur::AurPkg,
+) {
+    for pr in &pkg.provides {
+        let n = pacman::dep_name(pr);
+        if n != pkg.name {
+            provides
+                .entry(n.to_string())
+                .or_insert_with(|| pkg.name.clone());
+        }
+    }
+    nodes.entry(pkg.name.clone()).or_insert(pkg);
+}
+
+fn resolve_aur_graph(
+    db: &SyncDb,
+    local: &HashMap<String, pacman::LocalPkg>,
+    client: &aur::Client,
+    root: &str,
+) -> Result<AurGraph> {
+    let root_pkg = client
+        .info_many(&[root.to_string()])?
+        .into_iter()
+        .find(|p| p.name == root)
+        .ok_or_else(|| anyhow!("package '{}' not found in pacman repositories or AUR", root))?;
+    let mut nodes: BTreeMap<String, aur::AurPkg> = BTreeMap::new();
+    let mut provides: HashMap<String, String> = HashMap::new();
+    add_aur_node(&mut nodes, &mut provides, root_pkg);
+    let mut queried: HashSet<String> = HashSet::new();
+    let mut runtime_edges: HashMap<String, Vec<ResolvedDep>> = HashMap::new();
+    let mut make_edges: HashMap<String, Vec<ResolvedDep>> = HashMap::new();
+    let mut processed: HashSet<String> = HashSet::new();
+
+    loop {
+        let missing: Vec<String> = {
+            let resolver = DepResolver {
+                db,
+                local,
+                nodes: &nodes,
+                provides: &provides,
+                queried: &queried,
+            };
+            let mut set: BTreeSet<String> = BTreeSet::new();
+            for (nname, node) in &nodes {
+                if processed.contains(nname) {
+                    continue;
+                }
+                for (specs, is_make) in [(&node.depends, false), (&node.make_depends, true)] {
+                    for spec in specs {
+                        let dn = pacman::dep_name(spec);
+                        if resolver.resolve(dn, is_make).is_none() && !queried.contains(dn) {
+                            set.insert(dn.to_string());
+                        }
+                    }
+                }
+            }
+            set.into_iter().collect()
+        };
+        if !missing.is_empty() {
+            for n in &missing {
+                queried.insert(n.clone());
+            }
+            let found = client.info_many(&missing)?;
+            let mut found_names = HashSet::new();
+            for p in found {
+                found_names.insert(p.name.clone());
+                add_aur_node(&mut nodes, &mut provides, p);
+            }
+            for n in &missing {
+                if found_names.contains(n) {
+                    continue;
+                }
+                if let Some(p) = client.find_provider(n)? {
+                    found_names.insert(p.name.clone());
+                    add_aur_node(&mut nodes, &mut provides, p);
+                }
+            }
+            continue;
+        }
+
+        let pending: Vec<(String, aur::AurPkg)> = nodes
+            .iter()
+            .filter(|(n, _)| !processed.contains(*n))
+            .map(|(n, p)| (n.clone(), p.clone()))
+            .collect();
+        if pending.is_empty() {
+            break;
+        }
+        for (nname, node) in pending {
+            let resolver = DepResolver {
+                db,
+                local,
+                nodes: &nodes,
+                provides: &provides,
+                queried: &queried,
+            };
+            let mut redges = Vec::new();
+            for spec in &node.depends {
+                let dn = pacman::dep_name(spec);
+                let Some(r) = resolver.resolve(dn, false) else {
+                    bail!(
+                        "cannot resolve AUR dependency '{}' required by {}",
+                        spec,
+                        nname
+                    );
+                };
+                redges.push(r);
+            }
+            let mut medges = Vec::new();
+            for spec in &node.make_depends {
+                let dn = pacman::dep_name(spec);
+                let Some(r) = resolver.resolve(dn, true) else {
+                    bail!(
+                        "cannot resolve AUR make dependency '{}' required by {}",
+                        spec,
+                        nname
+                    );
+                };
+                medges.push(r);
+            }
+            runtime_edges.insert(nname.clone(), redges);
+            make_edges.insert(nname.clone(), medges);
+            processed.insert(nname);
+        }
+    }
+    Ok(AurGraph {
+        nodes,
+        runtime_edges,
+        make_edges,
+    })
+}
+
+#[allow(clippy::type_complexity)]
+fn aur_build_order(graph: &AurGraph) -> Result<(Vec<String>, BTreeMap<String, BTreeSet<String>>)> {
+    let mut base_pkgs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (name, pkg) in &graph.nodes {
+        base_pkgs
+            .entry(pkg.package_base.clone())
+            .or_default()
+            .insert(name.clone());
+    }
+    let mut base_deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (name, pkg) in &graph.nodes {
+        let deps = base_deps.entry(pkg.package_base.clone()).or_default();
+        for edges in [&graph.runtime_edges[name], &graph.make_edges[name]] {
+            for e in edges {
+                if let ResolvedDep::Aur(dep) = e
+                    && let Some(dep_pkg) = graph.nodes.get(dep)
+                    && dep_pkg.package_base != pkg.package_base
+                {
+                    deps.insert(dep_pkg.package_base.clone());
+                }
+            }
+        }
+    }
+    fn visit(
+        base: &str,
+        base_deps: &BTreeMap<String, BTreeSet<String>>,
+        base_pkgs: &BTreeMap<String, BTreeSet<String>>,
+        state: &mut HashMap<String, u8>,
+        stack: &mut Vec<String>,
+        order: &mut Vec<String>,
+    ) -> Result<()> {
+        match state.get(base).copied() {
+            Some(1) => {
+                let mut cycle = stack.clone();
+                cycle.push(base.to_string());
+                bail!("AUR build dependency cycle: {}", cycle.join(" -> "));
+            }
+            Some(2) => return Ok(()),
+            _ => {}
+        }
+        state.insert(base.to_string(), 1);
+        stack.push(base.to_string());
+        if let Some(deps) = base_deps.get(base) {
+            for d in deps {
+                visit(d, base_deps, base_pkgs, state, stack, order)?;
+            }
+        }
+        stack.pop();
+        state.insert(base.to_string(), 2);
+        if base_pkgs.contains_key(base) {
+            order.push(base.to_string());
+        }
+        Ok(())
+    }
+    let mut state: HashMap<String, u8> = HashMap::new();
+    let mut order = Vec::new();
+    let bases: Vec<String> = base_pkgs.keys().cloned().collect();
+    for b in &bases {
+        visit(
+            b,
+            &base_deps,
+            &base_pkgs,
+            &mut state,
+            &mut Vec::new(),
+            &mut order,
+        )?;
+    }
+    Ok((order, base_pkgs))
+}
+
+fn aur_runtime_reachable(graph: &AurGraph, root: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut stack = vec![root.to_string()];
+    while let Some(n) = stack.pop() {
+        if !out.insert(n.clone()) {
+            continue;
+        }
+        if let Some(edges) = graph.runtime_edges.get(&n) {
+            for e in edges {
+                if let ResolvedDep::Aur(d) = e
+                    && graph.nodes.contains_key(d)
+                {
+                    stack.push(d.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn repo_closure_for(
+    db: &SyncDb,
+    seeds: &BTreeSet<String>,
+) -> Result<BTreeMap<String, pacman::PkgMeta>> {
+    let mut out: BTreeMap<String, pacman::PkgMeta> = BTreeMap::new();
+    for seed in seeds {
+        for m in db.resolve_closure(seed)? {
+            out.entry(m.name.clone()).or_insert(m);
+        }
+    }
+    Ok(out)
+}
+
+fn install_aur_one(env: &mut InstallEnv, name: &str) -> Result<()> {
+    let store_dir = paths::store_dir();
+    let local = pacman::load_local_db()?;
+    let client = aur::Client::from_env();
+    let graph = resolve_aur_graph(&env.db, &local, &client, name)?;
+    let root_node = graph
+        .nodes
+        .get(name)
+        .ok_or_else(|| anyhow!("AUR package '{}' was not resolved", name))?
+        .clone();
+    if root_node.out_of_date.is_some() {
+        println!(
+            "  {} {} {}",
+            ui::tag("warn", ui::C_WARN),
+            ui::bold(name),
+            ui::muted("marked out-of-date on the AUR")
+        );
+    }
+    let (build_order, base_pkgs) = aur_build_order(&graph)?;
+    let runtime_nodes = aur_runtime_reachable(&graph, name);
+
+    let mut runtime_repo_seeds: BTreeSet<String> = BTreeSet::new();
+    let mut all_repo_seeds: BTreeSet<String> = BTreeSet::new();
+    for (nname, edges) in &graph.runtime_edges {
+        for e in edges {
+            if let ResolvedDep::Repo(r) = e {
+                all_repo_seeds.insert(r.clone());
+                if runtime_nodes.contains(nname) {
+                    runtime_repo_seeds.insert(r.clone());
+                }
+            }
+        }
+    }
+    for edges in graph.make_edges.values() {
+        for e in edges {
+            if let ResolvedDep::Repo(r) = e {
+                all_repo_seeds.insert(r.clone());
+            }
+        }
+    }
+    let all_repo = repo_closure_for(&env.db, &all_repo_seeds)?;
+    let runtime_repo = repo_closure_for(&env.db, &runtime_repo_seeds)?;
+
+    let mut repo_plan: Vec<(pacman::PkgMeta, String)> = Vec::new();
+    let mut repo_id_by_name: HashMap<String, String> = HashMap::new();
+    for (pname, m) in &all_repo {
+        let id = if let Some((id, _)) = pacman::find_stored_package(&m.name, &m.version) {
+            id
+        } else {
+            m.id()
+        };
+        repo_id_by_name.insert(pname.clone(), id.clone());
+        repo_plan.push((m.clone(), id));
+    }
+
+    let final_pkg_count = runtime_nodes.len() + runtime_repo.len();
+    title_cmd(
+        name,
+        "aur",
+        &format!(
+            "{} · {}",
+            plural(final_pkg_count, "package"),
+            plural(build_order.len(), "build")
+        ),
+    );
+
+    let mut outcome = materialize_plan(env, &repo_plan)?;
+    let mut newly_added = std::mem::take(&mut outcome.newly_added);
+    let mut built: HashMap<String, (String, std::path::PathBuf)> = HashMap::new();
+    let mut built_ids: Vec<String> = Vec::new();
+
+    let build_res = (|| -> Result<()> {
+        for base in &build_order {
+            let pkg_names = base_pkgs
+                .get(base)
+                .ok_or_else(|| anyhow!("missing package list for AUR base {}", base))?;
+            let rep_name = pkg_names
+                .iter()
+                .next()
+                .ok_or_else(|| anyhow!("empty package list for AUR base {}", base))?;
+            let rep = graph
+                .nodes
+                .get(rep_name)
+                .ok_or_else(|| anyhow!("missing AUR metadata for {}", rep_name))?;
+            let mut roots: Vec<std::path::PathBuf> = Vec::new();
+            for (_, id) in &repo_plan {
+                let p = store_dir.join(id);
+                if p.is_dir() {
+                    roots.push(p);
+                }
+            }
+            for id in &built_ids {
+                let p = store_dir.join(id);
+                if p.is_dir() {
+                    roots.push(p);
+                }
+            }
+            let env_vars = aur::build_env_vars(&roots);
+            let out = aur::build(&client, rep, &env_vars)?;
+            for pname in pkg_names {
+                let Some((version, archive)) = out.archives.get(pname) else {
+                    let mut avail: Vec<&str> = out.archives.keys().map(String::as_str).collect();
+                    avail.sort();
+                    bail!(
+                        "build of {} did not produce package '{}' (produced: {})",
+                        base,
+                        pname,
+                        avail.join(", ")
+                    );
+                };
+                let id = format!("{}-{}", pname, version);
+                if env.ctx.extract_archive(archive, &id)? {
+                    newly_added.push(id.clone());
+                }
+                built.insert(pname.clone(), (version.clone(), archive.clone()));
+                if !built_ids.contains(&id) {
+                    built_ids.push(id);
+                }
+            }
+            aur::cleanup_build(&out);
+        }
+        Ok(())
+    })();
+    if let Err(e) = build_res {
+        for id in &newly_added {
+            let _ = std::fs::remove_dir_all(store_dir.join(id));
+        }
+        let _ = env.ctx.gc_objects();
+        return Err(e);
+    }
+
+    let (root_ver, _) = built
+        .get(name)
+        .ok_or_else(|| anyhow!("AUR build did not produce root package '{}'", name))?;
+    let top_id = format!("{}-{}", name, root_ver);
+    let mut closure_ids: Vec<String> = vec![top_id.clone()];
+    for n in &runtime_nodes {
+        if n == name {
+            continue;
+        }
+        let (v, _) = built
+            .get(n)
+            .ok_or_else(|| anyhow!("AUR build did not produce dependency '{}'", n))?;
+        let id = format!("{}-{}", n, v);
+        if !closure_ids.contains(&id) {
+            closure_ids.push(id);
+        }
+    }
+    for pname in runtime_repo.keys() {
+        if let Some(id) = repo_id_by_name.get(pname)
+            && !closure_ids.contains(id)
+        {
+            closure_ids.push(id.clone());
+        }
+    }
+
+    let dirs: Vec<std::path::PathBuf> = closure_ids.iter().map(|id| store_dir.join(id)).collect();
+    let audit_res = (|| -> Result<()> {
+        let top_root = store_dir.join(&top_id);
+        store::normalize_absolute_needed(&dirs)?;
+        store::normalize_absolute_symlinks(&dirs)?;
+        let report = store::audit_closure(&top_root, &dirs)?;
+        store::check_audit(&report, &format!("installing {}", name))?;
+        store::print_audit_summary(&report);
+        Ok(())
+    })();
+    if let Err(e) = audit_res {
+        for id in &newly_added {
+            let _ = std::fs::remove_dir_all(store_dir.join(id));
+        }
+        let _ = env.ctx.gc_objects();
+        return Err(e);
+    }
+
+    let previous = env.state.installed.get(name).cloned();
+    if let Some(prev) = &previous {
+        store::remove_app_files(prev)?;
+    }
+    let app = store::wire_app(name, root_ver, &top_id, &closure_ids, "aur")?;
+    env.state.installed.insert(name.to_string(), app);
+    store::save_state(&env.state)?;
+
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(prev) = &previous {
+        candidates.extend(prev.packages.iter().cloned());
+    }
+    for (_, id) in &repo_plan {
+        candidates.push(id.clone());
+    }
+    candidates.extend(built_ids.iter().cloned());
+    let _ = store::purge_unused_packages(&env.state, &candidates)?;
+
+    let mut parts = vec![plural(closure_ids.len(), "pkg")];
+    if !build_order.is_empty() {
+        parts.push(format!(
+            "{} AUR build{}",
+            build_order.len(),
+            if build_order.len() == 1 { "" } else { "s" }
+        ));
+    }
+    if outcome.downloaded_pkgs > 0 {
+        parts.push(format!("{} fetched", outcome.downloaded_pkgs));
+    }
+    parts.push(format!("{} net", describe_size(outcome.downloaded_bytes)));
+    if outcome.downloaded_bytes > 0 && !outcome.download_elapsed.is_zero() {
+        let avg = outcome.downloaded_bytes as f64 / outcome.download_elapsed.as_secs_f64();
+        parts.push(format!("{}/s avg", describe_size(avg as u64)));
+    }
+    println!(
+        "  {} {} {}  {}",
+        ui::tag("ok", ui::C_OK),
+        ui::bold(name),
+        ui::accent(root_ver),
         ui::muted(parts.join(" · "))
     );
     Ok(())
@@ -931,6 +1543,30 @@ fn cmd_update(targets: &[String]) -> Result<()> {
     };
     title_cmd("update", &label, &plural(names.len(), "app"));
 
+    let aur_names: Vec<String> = names
+        .iter()
+        .filter(|n| {
+            env.state
+                .installed
+                .get(*n)
+                .map(|a| a.source == "aur")
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+    let mut aur_latest: HashMap<String, String> = HashMap::new();
+    let mut aur_err: Option<String> = None;
+    if !aur_names.is_empty() {
+        match aur::Client::from_env().info_many(&aur_names) {
+            Ok(pkgs) => {
+                for p in pkgs {
+                    aur_latest.insert(p.name, p.version);
+                }
+            }
+            Err(e) => aur_err = Some(format!("{:#}", e)),
+        }
+    }
+
     let mut outdated: Vec<String> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
     for name in &names {
@@ -943,6 +1579,52 @@ fn cmd_update(targets: &[String]) -> Result<()> {
             );
             continue;
         };
+        if app.source == "aur" {
+            let Some(latest) = aur_latest.get(name) else {
+                let msg = match &aur_err {
+                    Some(e) => format!("AUR lookup failed · skipped ({})", e),
+                    None => "not found in the AUR · skipped".to_string(),
+                };
+                println!(
+                    "  {} {} {}",
+                    ui::tag("warn", ui::C_WARN),
+                    ui::bold(name),
+                    ui::muted(msg)
+                );
+                continue;
+            };
+            match pacman::vercmp(latest, &app.version) {
+                std::cmp::Ordering::Greater => {
+                    println!(
+                        "  {} {} {} {}",
+                        ui::tag("up", ui::C_ACCENT2),
+                        ui::bold(name),
+                        ui::muted(&app.version),
+                        ui::accent(format!("-> {}", latest))
+                    );
+                    outdated.push(name.clone());
+                }
+                std::cmp::Ordering::Equal => {
+                    println!(
+                        "  {} {} {}  {}",
+                        ui::tag("ok", ui::C_OK),
+                        ui::bold(name),
+                        ui::muted(&app.version),
+                        ui::muted("up to date")
+                    );
+                }
+                std::cmp::Ordering::Less => {
+                    println!(
+                        "  {} {} {}  {}",
+                        ui::tag("warn", ui::C_WARN),
+                        ui::bold(name),
+                        ui::muted(&app.version),
+                        ui::muted(format!("newer than AUR {}", latest))
+                    );
+                }
+            }
+            continue;
+        }
         let Some(meta) = env.db.find_by_name(name) else {
             println!(
                 "  {} {} {}",
@@ -985,7 +1667,7 @@ fn cmd_update(targets: &[String]) -> Result<()> {
     }
 
     for name in &outdated {
-        if let Err(e) = install_one(&mut env, name, true) {
+        if let Err(e) = install_one(&mut env, name, true, false) {
             println!(
                 "  {} {}  {}",
                 ui::tag("fail", ui::C_ERR),
@@ -1381,6 +2063,11 @@ fn cmd_cache(action: &str) -> Result<()> {
     };
     prune_dir(&cache, false);
     prune_dir(&paths::sync_cache_dir(), true);
+    let aur_cache = cache.join("aur");
+    if aur_cache.is_dir() {
+        prune_cache_tree(&aur_cache, &mut removed, &mut bytes);
+        let _ = std::fs::remove_dir_all(&aur_cache);
+    }
     if removed == 0 {
         println!(
             "  {} {}",
@@ -1400,6 +2087,25 @@ fn cmd_cache(action: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn prune_cache_tree(dir: &Path, removed: &mut usize, bytes: &mut u64) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<std::path::PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        if p.is_dir() {
+            prune_cache_tree(&p, removed, bytes);
+        } else {
+            let sz = std::fs::symlink_metadata(&p).map(|m| m.len()).unwrap_or(0);
+            if std::fs::remove_file(&p).is_ok() {
+                *removed += 1;
+                *bytes += sz;
+            }
+        }
+    }
 }
 
 fn cmd_delete(targets: &[String]) -> Result<()> {

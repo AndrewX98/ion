@@ -4,25 +4,27 @@ A small user space app and library manager for Arch and CachyOS.
 
 `pacman` owns the host base: kernel, drivers, Mesa, glibc, and system services.
 `ion` owns everything else. It extracts packages from the pacman sync databases
-into a content addressed store with hardlink deduplication, resolves each app's
-dependency closure, audits ELF glibc symbol versions and missing sonames against
-the host before installing, and writes wrappers and desktop entries for the app.
+or builds them from the AUR, stores everything in a content addressed store with
+hardlink deduplication, resolves each app's dependency closure, audits ELF glibc
+symbol versions and missing sonames against the host before installing, and
+writes wrappers and desktop entries for the app.
 
 ## Commands
 
 Every command has a full name and a single character alias.
 
 ```sh
-ion search <query>                    # (s) search pacman repositories and the ion store
+ion search <query>                    # (s) search pacman repositories, the AUR, and the ion store
 ion sync                              # (y) refresh repository metadata now
-ion install <pkg>...                  # (i) install a package and its closure into the ion store
-ion update <pkg>...                   # (u) update ion managed apps to the newest repo version
+ion install <pkg>...                  # (i) install a pacman repository or AUR package and its closure
+ion install --aur <pkg>...            # build from the AUR even when the name exists in a repository
+ion update <pkg>...                   # (u) update ion managed apps from repositories or the AUR
 ion update all                        # (u all) update every app installed in the ion store
 ion delete <pkg>...                   # (d) delete an ion app and unreferenced store packages
 ion list                              # (l) show the dashboard and apps installed in the ion store
 ion check                             # (c) check pacman packages overlapping ion apps
 ion repair                            # (r) clean temporary and orphan store entries, relink files, rewire apps
-ion cache prune                       # (k) delete downloaded archives and partial downloads
+ion cache prune                       # (k) delete downloaded archives, partials, and AUR build cache
 ion migrate <pkg>...                  # (m) copy an installed pacman package and closure into ion
 ion migrate --no-remove <pkg>...      # copy only, leave the pacman package installed
 ion migrate --into <app> <pkg>...     # add packages to an existing app's closure
@@ -80,12 +82,31 @@ fast moving apps such as browsers, editors, and `opencode` where available.
   (`ION_DOWNLOAD_JOBS`, maximum 16), progress shows live transfer speed, and
   interrupted downloads stay as `*.part` files in `$ION_CACHE` and resume with
   HTTP Range requests. SHA 256 is verified before extraction.
+* **AUR**: `ion search` also queries the AUR RPC v5 endpoint, and `ion install`
+  falls back to the AUR when a name is not in the pacman sync databases. AUR
+  packages are downloaded as snapshots, built with `makepkg --nodeps --nocheck`
+  as the current user, and their archives are extracted into the same store and
+  audited like repository packages. Runtime dependencies resolve to repository
+  packages or recursively built AUR packages. Build dependencies already owned
+  by pacman are used from the host; missing ones are resolved from repositories
+  or the AUR, staged in the ion store, and exposed to makepkg through `PATH`,
+  `LD_LIBRARY_PATH`, `CPATH`, `LIBRARY_PATH`, `PKG_CONFIG_PATH`, and related
+  variables, then removed from the store once the install completes. AUR
+  package checks are skipped by default and zstd package archives are forced.
+  Requirement: `makepkg`, normally from the pacman package, with `base-devel`
+  and any host build tools installed. PKGBUILDs run as your user; review what
+  you install. `ion update` compares AUR apps against the AUR RPC and rebuilds
+  newer versions, `ion install --aur` forces the AUR path when a repository has
+  the same name, and built snapshots, sources, and logs stay under
+  `$ION_CACHE/aur` until `ion cache prune`. AUR builds and lookups need network
+  access; repository metadata refresh and AUR lookups are independent.
 * **Updates**: after a metadata refresh, `ion update <app>` compares each ion
-  managed app's version against the sync databases and reinstalls only those
-  with a newer repository version. `ion update all` updates every installed
-  app. The updated root package is fetched at the exact repository version
-  while dependencies reuse stored copies. `ion i --reinstall <app>` forces a
-  reinstall, and plain `ion i` keeps the reuse behavior.
+  managed app's version against the sync databases, or against the AUR for apps
+  whose source is `aur`, and reinstalls only those with a newer version.
+  `ion update all` updates every installed app. The updated root package is
+  fetched or rebuilt at the exact new version while dependencies reuse stored
+  copies. `ion i --reinstall <app>` forces a reinstall, and plain `ion i` keeps
+  the reuse behavior.
 * **glibc safe**: host glibc and a small base, GPU, and display whitelist stay
   owned by pacman. Before activating an install or copy, ion walks the ELFs
   reachable from the app's entry points, which are wrapped binaries, desktop
@@ -151,6 +172,11 @@ All paths can be overridden for testing.
 * `ION_PACMAN_CONF`: default `/etc/pacman.conf`
 * `ION_ROOT`: default `/`, the filesystem root used when reading installed
   package files
+* `ION_AUR_RPC`: default `https://aur.archlinux.org/rpc/v5`, the AUR RPC v5 base
+* `ION_AUR_SNAPSHOT`: default
+  `https://aur.archlinux.org/cgit/aur.git/snapshot/{base}.tar.gz`, the AUR
+  snapshot URL template
+* `ION_MAKEPKG`: default `makepkg`, the build command used for AUR packages
 
 ## Development
 
