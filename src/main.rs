@@ -723,6 +723,14 @@ impl InstallEnv {
     }
 }
 
+fn strip_aur_prefix(raw: &str) -> &str {
+    if raw.len() >= 4 && raw[..4].eq_ignore_ascii_case("aur/") {
+        &raw[4..]
+    } else {
+        raw
+    }
+}
+
 /// Parse an install argument. `aur/<pkg>` forces the AUR path and strips the
 /// prefix; any other token is used as written.
 fn parse_install_target(raw: &str) -> Result<(&str, bool)> {
@@ -1547,7 +1555,10 @@ fn cmd_update(targets: &[String], verbose: bool) -> Result<()> {
     let names: Vec<String> = if all {
         env.state.installed.keys().cloned().collect()
     } else {
-        targets.to_vec()
+        targets
+            .iter()
+            .map(|t| strip_aur_prefix(t).to_string())
+            .collect()
     };
     if names.is_empty() {
         println!(
@@ -2161,9 +2172,13 @@ fn cmd_delete(targets: &[String]) -> Result<()> {
 }
 
 fn cmd_copy(targets: &[String], into: Option<&str>, force: bool) -> Result<()> {
+    let targets: Vec<String> = targets
+        .iter()
+        .map(|t| strip_aur_prefix(t).to_string())
+        .collect();
     match into {
-        Some(app) => copy_into_app(app, targets),
-        None => copy_packages(targets, force, None, true),
+        Some(app) => copy_into_app(app, &targets),
+        None => copy_packages(&targets, force, None, true),
     }
 }
 
@@ -2588,5 +2603,12 @@ mod tests {
         assert_eq!(parse_install_target("AUR/aurox").unwrap(), ("aurox", true));
         assert!(parse_install_target("aur/").is_err());
         assert!(parse_install_target("other/aurox").is_err());
+    }
+
+    #[test]
+    fn strips_aur_prefix_for_migrate_and_update() {
+        assert_eq!(super::strip_aur_prefix("aurox"), "aurox");
+        assert_eq!(super::strip_aur_prefix("aur/aurox"), "aurox");
+        assert_eq!(super::strip_aur_prefix("AUR/aurox"), "aurox");
     }
 }

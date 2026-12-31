@@ -3,7 +3,7 @@ use crate::pacman::{LocalPkg, dep_name, is_host_pkg, load_local_db, providers_ma
 use crate::paths;
 use crate::store;
 use crate::ui;
-use anyhow::Result;
+use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -744,6 +744,16 @@ fn report_signature(
 
 pub fn doctor(packages: &[String]) -> Result<Vec<PkgReport>> {
     let local = load_local_db()?;
+    if !packages.is_empty() {
+        let missing: Vec<&str> = packages
+            .iter()
+            .filter(|n| !local.contains_key(n.as_str()))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            bail!("package(s) not installed by pacman: {}", missing.join(", "));
+        }
+    }
     let explicit_vec = explicit_packages();
     let explicit: HashSet<String> = explicit_vec.iter().cloned().collect();
 
