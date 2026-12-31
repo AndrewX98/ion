@@ -114,6 +114,16 @@ pub struct StoreLock {
     _file: File,
 }
 
+fn lock_holder_stopped(pid: &str) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{}/stat", pid)) else {
+        return false;
+    };
+    let Some(after) = stat.rfind(')').map(|i| &stat[i + 1..]) else {
+        return false;
+    };
+    matches!(after.split_whitespace().next(), Some("T") | Some("t"))
+}
+
 /// Take the store-wide exclusive lock, or fail fast if another ion process
 /// holds it. Non-blocking on purpose: a stopped process can hold a lock for
 /// hours, and hanging a second invocation forever is worse than an error.
@@ -141,14 +151,22 @@ pub fn acquire_lock_at(path: &Path) -> Result<StoreLock> {
             let mut holder = String::new();
             let _ = file.read_to_string(&mut holder);
             let holder = holder.trim();
-            let who = if holder.is_empty() {
-                String::new()
-            } else {
-                format!(" (pid {})", holder)
-            };
+            if holder.is_empty() {
+                bail!(
+                    "another ion process is using the store; wait for it to finish or terminate it, then retry"
+                );
+            }
+            if lock_holder_stopped(holder) {
+                bail!(
+                    "another ion process is using the store (pid {}), but it is suspended (Ctrl+Z); resume it with `fg` and press Ctrl+C, or terminate it with `kill {}`, then retry",
+                    holder,
+                    holder
+                );
+            }
             bail!(
-                "another ion process is using the store{}; wait for it to finish or stop it, then retry",
-                who
+                "another ion process is using the store (pid {}); wait for it to finish, or terminate it with `kill {}`, then retry",
+                holder,
+                holder
             );
         }
         return Err(err).with_context(|| format!("locking {}", path.display()));
