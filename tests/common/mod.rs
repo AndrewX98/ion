@@ -75,6 +75,12 @@ impl TestEnv {
             fs::create_dir_all(d).unwrap();
         }
         fs::create_dir_all(cache.join("sync")).unwrap();
+        let fake_bin = base.join("fake-bin");
+        fs::create_dir_all(&fake_bin).unwrap();
+        let sudo = fake_bin.join("sudo");
+        fs::write(&sudo, "#!/bin/sh\nexit 0\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&sudo, fs::Permissions::from_mode(0o755)).unwrap();
         // Pretend the sync databases were checked recently so no network
         // refresh is ever attempted.
         fs::write(cache.join("sync/.last-check"), u64::MAX.to_string()).unwrap();
@@ -105,7 +111,12 @@ impl TestEnv {
     }
 
     pub fn env_pairs(&self) -> Vec<(String, String)> {
+        let path = match std::env::var("PATH") {
+            Ok(p) if !p.is_empty() => format!("{}:{}", self.base.join("fake-bin").display(), p),
+            _ => self.base.join("fake-bin").display().to_string(),
+        };
         vec![
+            ("PATH".into(), path),
             ("HOME".into(), self.home.display().to_string()),
             ("XDG_CONFIG_HOME".into(), self.config.display().to_string()),
             ("XDG_DATA_HOME".into(), self.data.display().to_string()),

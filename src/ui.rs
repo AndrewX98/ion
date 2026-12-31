@@ -39,6 +39,9 @@ pub fn paint<S: AsRef<str>>(s: S, c: Rgb, bold: bool) -> String {
 pub fn accent<S: AsRef<str>>(s: S) -> String {
     paint(s, C_ACCENT, false)
 }
+pub fn warn<S: AsRef<str>>(s: S) -> String {
+    paint(s, C_WARN, true)
+}
 pub fn err<S: AsRef<str>>(s: S) -> String {
     paint(s, C_ERR, true)
 }

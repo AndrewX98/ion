@@ -26,12 +26,12 @@ ion list                              # (l) show the dashboard and apps installe
 ion check                             # (c) check pacman packages overlapping ion apps
 ion repair                            # (r) clean temporary and orphan store entries, relink files, rewire apps
 ion cache prune                       # (k) delete downloaded archives, partials, and AUR build cache
-ion migrate <pkg>...                  # (m) copy an installed pacman package and closure into ion
+ion migrate <pkg>...                  # (m) copy an installed pacman or AUR package into ion, then remove it from pacman
 ion migrate --into <app> <pkg>...     # add packages to an existing app's closure
 ion doctor                            # (h) audit installed packages and suggest migration classes
 ion doctor pacman                     # health check for the host pacman install
 ion doctor ion                        # health check for ion itself
-ion apply safe                        # (a) copy every installed package doctor rates safe to try
+ion apply safe                        # (a) migrate every installed package doctor rates safe to try
 ion apply caution                     # or caution, toolchain, library, keep, or all
 ```
 
@@ -48,13 +48,14 @@ Before migrating, run `ion doctor`. `ion migrate` and `ion apply` run the same
 preflight and refuse packages that are base or system owned, have system
 integration such as systemd system units, udev, D Bus system services, polkit,
 or kernel modules, or are required by a base or non explicit package unless
-`--force` is given. Migration only copies into ion; the pacman packages stay
-installed so you can verify the wrappers before removing them:
+`--force` is given. Migration copies the package and closure into ion, wires
+the app, and then runs `sudo pacman -Rns` automatically. If pacman removal
+fails, ion prints the failure and leaves the package in pacman:
 
 ```sh
-ion migrate <pkg>               # copy and wire, pacman package still present
-<run the wrapper or desktop app and verify it works>
-sudo pacman -Rns <pkg>          # remove the pacman package once verified
+ion doctor <pkg>                # inspect preflight classification first
+ion migrate <pkg>               # copy and wire, then remove the pacman package
+<run the wrapper or desktop app to verify it>
 ```
 
 Static checks cannot see every hard coded `/usr/...` data path, so the
