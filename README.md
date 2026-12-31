@@ -17,8 +17,7 @@ Every command has a full name and a single character alias.
 ion search <query>                    # (s) search pacman repositories, the AUR, and the ion store
 ion sync                              # (y) refresh repository metadata now
 ion install <pkg>...                  # (i) install a pacman repository or AUR package and its closure
-ion install --aur <pkg>...            # build from the AUR even when the name exists in a repository
-ion install aur/<pkg>...              # same as --aur, using an explicit aur/ prefix
+ion install aur/<pkg>...              # force the AUR path with an explicit aur/ prefix
 ion update <pkg>...                   # (u) update ion managed apps from repositories or the AUR
 ion update all                        # (u all) update every app installed in the ion store
 ion delete <pkg>...                   # (d) delete an ion app and unreferenced store packages
@@ -97,9 +96,8 @@ fast moving apps such as browsers, editors, and `opencode` where available.
   Requirement: `makepkg`, normally from the pacman package, with `base-devel`
   and any host build tools installed. PKGBUILDs run as your user; review what
   you install. `ion update` compares AUR apps against the AUR RPC and rebuilds
-  newer versions, `ion install --aur` or `ion install aur/<pkg>` forces the AUR
-  path when a repository has the same name, and built snapshots, sources, and
-  logs stay under
+  newer versions, `ion install aur/<pkg>` forces the AUR path when a repository
+  has the same name, and built snapshots, sources, and logs stay under
   `$ION_CACHE/aur` until `ion cache prune`. AUR builds and lookups need network
   access; repository metadata refresh and AUR lookups are independent.
 * **Updates**: after a metadata refresh, `ion update <app>` compares each ion

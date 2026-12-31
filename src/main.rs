@@ -86,9 +86,6 @@ enum Cmd {
         /// Reinstall even if already managed by ion
         #[arg(long)]
         reinstall: bool,
-        /// Build from the AUR even if the name exists in pacman repositories
-        #[arg(long)]
-        aur: bool,
     },
     /// Update ion-managed app(s) to the newest versions in the pacman repositories
     #[command(name = "update", alias = "u")]
@@ -310,8 +307,7 @@ fn main() {
         Cmd::Install {
             packages,
             reinstall,
-            aur,
-        } => cmd_install(&packages, reinstall, aur),
+        } => cmd_install(&packages, reinstall),
         Cmd::Update { packages } => cmd_update(&packages),
         Cmd::Delete { packages } => cmd_delete(&packages),
         Cmd::List => cmd_list(),
@@ -753,11 +749,11 @@ fn parse_install_target(raw: &str) -> Result<(&str, bool)> {
     Ok((raw, false))
 }
 
-fn cmd_install(targets: &[String], reinstall: bool, force_aur: bool) -> Result<()> {
+fn cmd_install(targets: &[String], reinstall: bool) -> Result<()> {
     let mut env = InstallEnv::load()?;
     for raw in targets {
         let (name, target_aur) = parse_install_target(raw)?;
-        install_one(&mut env, name, reinstall, force_aur || target_aur)?;
+        install_one(&mut env, name, reinstall, target_aur)?;
     }
     Ok(())
 }
@@ -941,7 +937,7 @@ fn materialize_plan(
     Ok(seen_outcome)
 }
 
-fn install_one(env: &mut InstallEnv, name: &str, reinstall: bool, force_aur: bool) -> Result<()> {
+fn install_one(env: &mut InstallEnv, name: &str, reinstall: bool, as_aur: bool) -> Result<()> {
     let store_dir = paths::store_dir();
     if let Some(existing) = env.state.installed.get(name)
         && !reinstall
@@ -955,7 +951,7 @@ fn install_one(env: &mut InstallEnv, name: &str, reinstall: bool, force_aur: boo
         );
         return Ok(());
     }
-    let use_aur = force_aur
+    let use_aur = as_aur
         || match env.state.installed.get(name) {
             Some(app) => app.source == "aur",
             None => env.db.find_by_name(name).is_none(),
