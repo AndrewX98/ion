@@ -257,6 +257,7 @@ for arg in "$@"; do
 done
 pkgdest="${pkgdest:-$PWD}"
 mkdir -p "$pkgdest"
+echo "MAKEPKG-FAKE-NOISE" >&2
 {
   printf 'PATH=%s\n' "$PATH"
   printf 'CPATH=%s\n' "${CPATH:-}"
@@ -402,7 +403,11 @@ fn aur_search_install_update_and_cache_prune() {
     let out = run_with(&env, &["install", "hello-aur"], &extra);
     assert_ok(&out, "ion install hello-aur");
     let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stdout.contains("AUR build"), "{}", stdout);
+    assert!(!stdout.contains("MAKEPKG-FAKE-NOISE"), "{}", stdout);
+    assert!(!stderr.contains("MAKEPKG-FAKE-NOISE"), "{}", stderr);
+    assert!(stdout.contains("build"), "{}", stdout);
 
     let state = env.state();
     assert_eq!(state["installed"]["hello-aur"]["source"], "aur");
@@ -471,6 +476,20 @@ fn aur_search_install_update_and_cache_prune() {
     let run = Command::new(&wrapper).env_clear().output().unwrap();
     assert!(run.status.success());
     assert_eq!(String::from_utf8_lossy(&run.stdout), "aur-ok-1.1\n");
+
+    // --verbose streams makepkg output.
+    let out = run_with(
+        &env,
+        &["install", "--verbose", "--reinstall", "hello-aur"],
+        &extra,
+    );
+    assert_ok(&out, "ion install --verbose --reinstall hello-aur");
+    let verbose_err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        verbose_err.contains("MAKEPKG-FAKE-NOISE"),
+        "verbose output missing makepkg stderr:\n{}",
+        verbose_err
+    );
 
     // Cache prune removes AUR snapshots, sources, logs and build leftovers.
     assert!(env.cache.join("aur").is_dir());

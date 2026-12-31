@@ -408,7 +408,12 @@ pub fn read_pkginfo(archive: &Path) -> Result<HashMap<String, String>> {
 /// Build the package base of `pkg` with makepkg (`--nodeps`, `--nocheck`),
 /// returning the produced archives. `build_env` is applied to the makepkg
 /// environment so dependencies staged in the ion store are visible.
-pub fn build(client: &Client, pkg: &AurPkg, build_env: &[(String, String)]) -> Result<BuildOutput> {
+pub fn build(
+    client: &Client,
+    pkg: &AurPkg,
+    build_env: &[(String, String)],
+    verbose: bool,
+) -> Result<BuildOutput> {
     let snapshot = client.ensure_snapshot(pkg)?;
     let root = paths::cache_dir().join("aur");
     let tag = format!("{}-{}", pkg.package_base, pkg.version);
@@ -444,7 +449,7 @@ pub fn build(client: &Client, pkg: &AurPkg, build_env: &[(String, String)]) -> R
     for (k, v) in build_env {
         cmd.env(k, v);
     }
-    let status = cmd.status().map_err(|e| {
+    let spawn_err = |e: std::io::Error| {
         if e.kind() == std::io::ErrorKind::NotFound {
             anyhow!(
                 "makepkg not found (install the pacman package and base-devel, or set ION_MAKEPKG): {}",
@@ -453,7 +458,26 @@ pub fn build(client: &Client, pkg: &AurPkg, build_env: &[(String, String)]) -> R
         } else {
             anyhow!("running {} failed: {}", bin, e)
         }
-    })?;
+    };
+    let status = if verbose {
+        cmd.status().map_err(spawn_err)?
+    } else {
+        println!(
+            "  {} {} {}  {}",
+            ui::tag("build", ui::C_ACCENT2),
+            ui::bold(&pkg.package_base),
+            ui::muted(&pkg.version),
+            ui::muted("makepkg")
+        );
+        let output = cmd.output().map_err(spawn_err)?;
+        if !output.status.success() {
+            let stderr = std::io::stderr();
+            let mut lock = stderr.lock();
+            let _ = lock.write_all(&output.stderr);
+            let _ = lock.write_all(&output.stdout);
+        }
+        output.status
+    };
     if !status.success() {
         bail!(
             "makepkg failed for {}-{} (exit {}); build directory kept at {} (logs in {})",

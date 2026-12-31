@@ -59,6 +59,9 @@ const STYLES: Styles = Styles::styled()
     about = "User-space app and library manager: extracts pacman packages into a deduplicated store, audits glibc/sonames, and migrates installed pacman apps without re-downloading."
 )]
 struct Cli {
+    /// Show verbose output from external tools such as makepkg during AUR builds
+    #[arg(long, global = true)]
+    verbose: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -262,6 +265,10 @@ fn print_help() {
         "  {}  Print version",
         ui::paint("-V, --version", ui::C_TEXT, true)
     );
+    println!(
+        "  {}  Show verbose output from external tools during AUR builds",
+        ui::paint("    --verbose", ui::C_TEXT, true)
+    );
 }
 
 fn main() {
@@ -276,6 +283,7 @@ fn main() {
         return;
     }
     let cli = Cli::parse();
+    let verbose = cli.verbose;
     // All commands that mutate state.json, the store, wrappers or pacman must
     // hold the store lock so two ion processes cannot race each other.
     let lock_res = match &cli.cmd {
@@ -307,8 +315,8 @@ fn main() {
         Cmd::Install {
             packages,
             reinstall,
-        } => cmd_install(&packages, reinstall),
-        Cmd::Update { packages } => cmd_update(&packages),
+        } => cmd_install(&packages, reinstall, verbose),
+        Cmd::Update { packages } => cmd_update(&packages, verbose),
         Cmd::Delete { packages } => cmd_delete(&packages),
         Cmd::List => cmd_list(),
         Cmd::Check => cmd_check(),
@@ -710,16 +718,18 @@ struct InstallEnv {
     db: SyncDb,
     cfg: PacmanConfig,
     ctx: store::StoreCtx,
+    verbose: bool,
 }
 
 impl InstallEnv {
-    fn load() -> Result<Self> {
+    fn load(verbose: bool) -> Result<Self> {
         paths::ensure_dirs()?;
         Ok(Self {
             state: store::load_state()?,
             db: SyncDb::load()?,
             cfg: PacmanConfig::load()?,
             ctx: store::StoreCtx::new()?,
+            verbose,
         })
     }
 }
@@ -749,8 +759,8 @@ fn parse_install_target(raw: &str) -> Result<(&str, bool)> {
     Ok((raw, false))
 }
 
-fn cmd_install(targets: &[String], reinstall: bool) -> Result<()> {
-    let mut env = InstallEnv::load()?;
+fn cmd_install(targets: &[String], reinstall: bool, verbose: bool) -> Result<()> {
+    let mut env = InstallEnv::load(verbose)?;
     for raw in targets {
         let (name, target_aur) = parse_install_target(raw)?;
         install_one(&mut env, name, reinstall, target_aur)?;
@@ -1422,7 +1432,7 @@ fn install_aur_one(env: &mut InstallEnv, name: &str) -> Result<()> {
                 }
             }
             let env_vars = aur::build_env_vars(&roots);
-            let out = aur::build(&client, rep, &env_vars)?;
+            let out = aur::build(&client, rep, &env_vars, env.verbose)?;
             for pname in pkg_names {
                 let Some((version, archive)) = out.archives.get(pname) else {
                     let mut avail: Vec<&str> = out.archives.keys().map(String::as_str).collect();
@@ -1542,8 +1552,8 @@ fn install_aur_one(env: &mut InstallEnv, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn cmd_update(targets: &[String]) -> Result<()> {
-    let mut env = InstallEnv::load()?;
+fn cmd_update(targets: &[String], verbose: bool) -> Result<()> {
+    let mut env = InstallEnv::load(verbose)?;
     let all = targets.iter().any(|t| t.eq_ignore_ascii_case("all"));
     let names: Vec<String> = if all {
         env.state.installed.keys().cloned().collect()

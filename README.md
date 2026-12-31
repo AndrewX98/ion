@@ -18,6 +18,7 @@ ion search <query>                    # (s) search pacman repositories, the AUR,
 ion sync                              # (y) refresh repository metadata now
 ion install <pkg>...                  # (i) install a pacman repository or AUR package and its closure
 ion install aur/<pkg>...              # force the AUR path with an explicit aur/ prefix
+ion install --verbose aur/<pkg>...    # stream makepkg output instead of hiding it
 ion update <pkg>...                   # (u) update ion managed apps from repositories or the AUR
 ion update all                        # (u all) update every app installed in the ion store
 ion delete <pkg>...                   # (d) delete an ion app and unreferenced store packages
@@ -93,7 +94,9 @@ fast moving apps such as browsers, editors, and `opencode` where available.
   `LD_LIBRARY_PATH`, `CPATH`, `LIBRARY_PATH`, `PKG_CONFIG_PATH`, and related
   variables, then removed from the store once the install completes. AUR
   package checks are skipped by default and zstd package archives are forced.
-  Requirement: `makepkg`, normally from the pacman package, with `base-devel`
+  makepkg output is hidden behind a single `build` line; `--verbose` streams it
+  live, and a failed build always prints the captured output and keeps logs
+  under `$ION_CACHE/aur/logs`. Requirement: `makepkg`, normally from the pacman package, with `base-devel`
   and any host build tools installed. PKGBUILDs run as your user; review what
   you install. `ion update` compares AUR apps against the AUR RPC and rebuilds
   newer versions, `ion install aur/<pkg>` forces the AUR path when a repository
