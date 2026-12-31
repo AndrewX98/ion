@@ -94,7 +94,9 @@ fast moving apps such as browsers, editors, and `opencode` where available.
   `LD_LIBRARY_PATH`, `CPATH`, `LIBRARY_PATH`, `PKG_CONFIG_PATH`, and related
   variables, then removed from the store once the install completes. AUR
   package checks are skipped by default and zstd package archives are forced.
-  makepkg output is hidden behind a single `build` line; `--verbose` streams it
+  makepkg output is hidden behind a compact `build` line. On a terminal the
+  current makepkg phase and elapsed time update in place while it runs, and the
+  final duration is printed when it finishes. `--verbose` streams the full output
   live, and a failed build always prints the captured output and keeps logs
   under `$ION_CACHE/aur/logs`. Requirement: `makepkg`, normally from the pacman package, with `base-devel`
   and any host build tools installed. PKGBUILDs run as your user; review what

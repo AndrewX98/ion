@@ -3,10 +3,12 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_RPC: &str = "https://aur.archlinux.org/rpc/v5";
 pub const DEFAULT_SNAPSHOT: &str = "https://aur.archlinux.org/cgit/aur.git/snapshot/{base}.tar.gz";
@@ -405,6 +407,60 @@ pub fn read_pkginfo(archive: &Path) -> Result<HashMap<String, String>> {
     bail!("missing .PKGINFO in {}", archive.display())
 }
 
+fn phase_from_line(line: &str) -> Option<&'static str> {
+    let rest = line.trim_start().strip_prefix("==>")?.trim();
+    if rest.starts_with("WARNING:") || rest.starts_with("ERROR:") {
+        return None;
+    }
+    let phase = if rest.starts_with("Making package") {
+        "Making package"
+    } else if rest.starts_with("Retrieving sources") {
+        "Retrieving sources"
+    } else if rest.starts_with("Validating source files") {
+        "Validating sources"
+    } else if rest.starts_with("Extracting sources") {
+        "Extracting sources"
+    } else if rest.starts_with("Removing existing") {
+        "Preparing build"
+    } else if rest.starts_with("Starting build") {
+        "Starting build"
+    } else if rest.starts_with("Starting check") {
+        "Starting check"
+    } else if rest.starts_with("Starting package") {
+        "Starting package"
+    } else if rest.starts_with("Entering fakeroot") {
+        "Entering fakeroot"
+    } else if rest.starts_with("Leaving fakeroot") {
+        "Leaving fakeroot"
+    } else if rest.starts_with("Tidying install") {
+        "Tidying install"
+    } else if rest.starts_with("Checking for packaging") {
+        "Checking package"
+    } else if rest.starts_with("Generating .PKGINFO") {
+        "Generating metadata"
+    } else if rest.starts_with("Compressing package") {
+        "Compressing package"
+    } else if rest.starts_with("Creating package") {
+        "Creating package"
+    } else if rest.starts_with("Finished making") {
+        "Finished making"
+    } else if rest.starts_with("Cleaning up") {
+        "Cleaning up"
+    } else {
+        return None;
+    };
+    Some(phase)
+}
+
+fn fmt_elapsed(d: Duration) -> String {
+    let secs = d.as_secs();
+    if secs < 60 {
+        format!("{:.1}s", d.as_secs_f64())
+    } else {
+        format!("{}m{:02}s", secs / 60, secs % 60)
+    }
+}
+
 /// Build the package base of `pkg` with makepkg (`--nodeps`, `--nocheck`),
 /// returning the produced archives. `build_env` is applied to the makepkg
 /// environment so dependencies staged in the ion store are visible.
@@ -462,21 +518,98 @@ pub fn build(
     let status = if verbose {
         cmd.status().map_err(spawn_err)?
     } else {
-        println!(
-            "  {} {} {}  {}",
-            ui::tag("build", ui::C_ACCENT2),
-            ui::bold(&pkg.package_base),
-            ui::muted(&pkg.version),
-            ui::muted("makepkg")
-        );
-        let output = cmd.output().map_err(spawn_err)?;
-        if !output.status.success() {
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(spawn_err)?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let (tx, rx) = mpsc::channel::<String>();
+        let out_thread = {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let Some(stream) = stdout else { return };
+                for line in BufReader::new(stream).lines() {
+                    let Ok(line) = line else { break };
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            })
+        };
+        let err_thread = {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let Some(stream) = stderr else { return };
+                for line in BufReader::new(stream).lines() {
+                    let Ok(line) = line else { break };
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            })
+        };
+        drop(tx);
+        let stderr_tty = std::io::stderr().is_terminal();
+        let frames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+        let mut frame = 0usize;
+        let mut phase = "starting";
+        let mut captured: Vec<String> = Vec::new();
+        let start = Instant::now();
+        let draw = |phase: &str, frame: usize, elapsed: Duration| {
+            if !stderr_tty {
+                return;
+            }
+            let spin = frames[frame % frames.len()];
+            eprint!(
+                "\r\x1b[2K  {} {} {}  {}  {}",
+                ui::tag("build", ui::C_ACCENT2),
+                ui::bold(&pkg.package_base),
+                ui::accent(&pkg.version),
+                ui::muted(format!("{} {}", spin, phase)),
+                ui::muted(fmt_elapsed(elapsed))
+            );
+            let _ = std::io::stderr().flush();
+        };
+        draw(phase, frame, Duration::ZERO);
+        loop {
+            match rx.recv_timeout(Duration::from_millis(90)) {
+                Ok(line) => {
+                    if let Some(p) = phase_from_line(&line) {
+                        phase = p;
+                    }
+                    captured.push(line);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            frame = frame.wrapping_add(1);
+            draw(phase, frame, start.elapsed());
+        }
+        let _ = out_thread.join();
+        let _ = err_thread.join();
+        let status = child
+            .wait()
+            .map_err(|e| anyhow!("waiting for makepkg: {}", e))?;
+        if stderr_tty {
+            eprint!("\r\x1b[2K");
+            let _ = std::io::stderr().flush();
+        }
+        if status.success() {
+            println!(
+                "  {} {} {} {}  {}",
+                ui::tag("ok", ui::C_OK),
+                ui::bold("build"),
+                ui::bold(&pkg.package_base),
+                ui::accent(&pkg.version),
+                ui::muted(fmt_elapsed(start.elapsed()))
+            );
+        } else {
             let stderr = std::io::stderr();
             let mut lock = stderr.lock();
-            let _ = lock.write_all(&output.stderr);
-            let _ = lock.write_all(&output.stdout);
+            for line in &captured {
+                let _ = writeln!(lock, "{}", line);
+            }
         }
-        output.status
+        status
     };
     if !status.success() {
         bail!(
@@ -727,7 +860,21 @@ pub fn build_env_vars(roots: &[PathBuf]) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::url_encode;
+    use super::{phase_from_line, url_encode};
+
+    #[test]
+    fn recognizes_makepkg_phases() {
+        assert_eq!(
+            phase_from_line("==> Making package: pfetch 1.11.0-1 (Thu)"),
+            Some("Making package")
+        );
+        assert_eq!(
+            phase_from_line("==> Starting build()..."),
+            Some("Starting build")
+        );
+        assert_eq!(phase_from_line("==> WARNING: skipped"), None);
+        assert_eq!(phase_from_line("gcc -O2 foo.c"), None);
+    }
 
     #[test]
     fn encodes_query_values() {
